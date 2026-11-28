@@ -290,3 +290,36 @@ dialog::backdrop { background: #18102880; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.class-entry { min-height: 100dvh; display: grid; place-items: center; padding: 18px; }
+.class-entry-card { width: min(100%, 438px); padding: clamp(22px, 5vw, 34px); }
+.class-entry-card h1 { font-size: 25px; letter-spacing: -.045em; margin: 23px 0 6px; }
+.class-entry-card form { margin-top: 17px; }
+.class-entry-card form > .button { width: 100%; }
+.document-preview, .slide-frame {
+  color-scheme: light;
+  --text: #231934;
+  --muted: #655d73;
+  --accent: #6342a8;
+  --accent-soft: #ede5fb;
+  --soft: #f3eff8;
+  --line: #ebe4f1;
+  --line-strong: #ded6eb;
+  color: var(--text);
+}
+.document-preview {
+  width: min(100%, 770px);
+  min-height: min(71vw, 900px);
+  margin: 20px auto 0;
+  background: #fff;
+  border: 1px solid #e5ddee;
+  border-top: 9px solid #e9ddfa;
+  padding: clamp(15px, 5.5vw, 63px);
+  box-shadow: 0 10px 35px #19102d22;
+}
+.document-preview h3.document-title { color: var(--text); font-size: clamp(23px, 4vw, 39px); line-height: 1.16; margin: 7px 0 13px; }
+.slide-frame { aspect-ratio: 16 / 9; min-height: 0; background: #f9f7ff; display: flex; flex-direction: column; }
+.slide-frame .takeaway { margin-top: auto; }
+.slide-frame ul { margin-bottom: 12px; }
+.result-actions { flex-wrap: wrap; justify-content: end; }
+@media (max-width: 510px) { .result-header { align-items: flex-start; flex-wrap: wrap; } }

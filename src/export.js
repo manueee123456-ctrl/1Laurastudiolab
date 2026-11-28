@@ -134,3 +134,81 @@ export async function exportSlides(result, subject) {
   }
   await pptx.writeFile({ fileName: baseName(result.title) + '.pptx' })
 }
+
+const ns = 'http://schemas.openxmlformats.org/'
+const wordNs = ns + 'wordprocessingml/2006/main'
+const relationships = ns + 'package/2006/relationships'
+const relTypes = ns + 'officeDocument/2006/relationships'
+const xmlHeader = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+const xmlText = value => String(value).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(
+  /[<>&"']/g, character => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[character]
+)
+const run = (value, properties = '') => '<w:r>' + (properties ? '<w:rPr>' + properties + '</w:rPr>' : '') +
+  '<w:t xml:space="preserve">' + xmlText(value) + '</w:t></w:r>'
+const para = (content, properties = '') => '<w:p>' + (properties ? '<w:pPr>' + properties + '</w:pPr>' : '') + content + '</w:p>'
+const titlePara = (value, size) => para(run(value, '<w:b/><w:color w:val="6342A8"/><w:sz w:val="' + size + '"/>'),
+  '<w:keepNext/><w:spacing w:before="190" w:after="80"/>')
+const docxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+
+export async function exportWord(result, subject) {
+  const { default: JSZip } = await import('jszip')
+  const zip = new JSZip()
+  const blocks = [titlePara(subject, 20), titlePara(result.title, 52), para(run(result.intro))]
+  const media = []
+  async function appendBlock(block) {
+    if (block.type === 'definition') blocks.push(para(run(block.term + ' · ', '<w:b/>') + run(block.text)))
+    else if (block.type === 'point') blocks.push(para(run('•  ' + block.text), '<w:ind w:left="280"/>'))
+    else if (block.type === 'code') {
+      if (block.language) blocks.push(titlePara(block.language, 19))
+      for (const line of block.code.replace(/\t/g, '    ').split('\n')) {
+        blocks.push(para(run(line, '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="19"/>'),
+          '<w:shd w:fill="F0EDF6"/><w:spacing w:before="0" w:after="0"/>'))
+      }
+    } else if (block.type === 'formula') {
+      try {
+        const { rasterFormula } = await import('./pdf-formulas.js')
+        const image = await rasterFormula(block.tex)
+        const index = media.length + 1
+        const cx = Math.round(image.width * 36000)
+        const cy = Math.round(image.height * 36000)
+        media.push('formula-' + index + '.png')
+        zip.file('word/media/' + media.at(-1), image.png.split(',')[1], { base64: true })
+        blocks.push(para(`<w:r><w:drawing><wp:inline><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${index}" name="Formula ${index}"/>
+          <a:graphic><a:graphicData uri="${ns}drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${index}" name="Formula"/><pic:cNvPicPr/></pic:nvPicPr>
+          <pic:blipFill><a:blip r:embed="rId${index}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>
+          </a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`))
+      } catch {
+        blocks.push(para(run(block.tex)))
+      }
+      if (block.text) blocks.push(para(run(block.text)))
+    } else blocks.push(para(run(block.text)))
+  }
+  for (const [index, section] of result.sections.entries()) {
+    blocks.push(titlePara((index + 1) + '. ' + section.title, 34))
+    for (const block of section.blocks) await appendBlock(block)
+    for (const subsection of section.subsections) {
+      blocks.push(titlePara(subsection.title, 26))
+      for (const block of subsection.blocks) await appendBlock(block)
+    }
+  }
+  zip.file('[Content_Types].xml', xmlHeader + `<Types xmlns="${ns}package/2006/content-types">
+    <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+    <Default Extension="png" ContentType="image/png"/>
+    <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  </Types>`)
+  zip.file('_rels/.rels', xmlHeader + `<Relationships xmlns="${relationships}">
+    <Relationship Id="rId1" Type="${relTypes}/officeDocument" Target="word/document.xml"/>
+  </Relationships>`)
+  zip.file('word/_rels/document.xml.rels', xmlHeader + `<Relationships xmlns="${relationships}">${media.map(
+    (name, index) => `<Relationship Id="rId${index + 1}" Type="${relTypes}/image" Target="media/${name}"/>`
+  ).join('')}</Relationships>`)
+  zip.file('word/document.xml', xmlHeader + `<w:document xmlns:w="${wordNs}" xmlns:r="${relTypes}"
+    xmlns:wp="${ns}drawingml/2006/wordprocessingDrawing" xmlns:a="${ns}drawingml/2006/main"
+    xmlns:pic="${ns}drawingml/2006/picture"><w:body>${blocks.join('')}
+    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr>
+    </w:body></w:document>`)
+  const source = await zip.generateAsync({ type: 'blob', mimeType: docxMime, compression: 'DEFLATE' })
+  const { downloadOriginal } = await import('./study-client.js')
+  downloadOriginal({ name: baseName(result.title) + '.docx', source })
+}

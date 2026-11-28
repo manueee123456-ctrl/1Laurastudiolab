@@ -1,79 +1,62 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { classAccessError } from './access.js'
 import { defaults } from '../src/domain.js'
 import { classification, credentials, input, outputs } from './schemas.js'
 import { messagesFor, ocrMessages } from './prompts.js'
 
 export const MAX_BODY = 1850000
 const endpoint = 'https://integrate.api.nvidia.com/v1/chat/completions'
-const digest = value => createHash('sha256').update(value).digest()
 
 class StudyError extends Error {
   constructor(status, message) { super(message); this.status = status }
 }
 
-function selectedConfig(action, cfg, env) {
+function selectedConfig(action, env) {
+  const key = env.NVIDIA_API_KEY?.trim()
+  if (!key) throw new StudyError(503, 'Il gestore deve impostare la chiave NVIDIA del sito.')
   const vision = action === 'ocr'
-  const main = vision ? 'visionKey' : 'textKey'
-  const spare = vision ? 'textKey' : 'visionKey'
-  const keyFromEnv = vision ? env.NVIDIA_VISION_KEY : env.NVIDIA_TEXT_KEY
-  const spareFromEnv = vision ? env.NVIDIA_TEXT_KEY : env.NVIDIA_VISION_KEY
-  const personal = [cfg[main], cfg[spare]].filter(Boolean)
-  const shared = [keyFromEnv, spareFromEnv, env.NVIDIA_API_KEY].map(key => key?.trim()).filter(Boolean)
-  const usingServer = personal.length === 0
-  if (usingServer && !shared.length) throw new StudyError(503, 'Aggiungi le chiavi NVIDIA in Impostazioni oppure configura il server.')
-  if (usingServer && (env.CLASS_ACCESS_CODE || env.STUDIOLAB_HOSTED)) {
-    const expected = env.CLASS_ACCESS_CODE?.trim()
-    if (!expected) throw new StudyError(503, 'Il gestore del sito deve impostare il codice classe del server.')
-    if (!cfg.accessCode || !timingSafeEqual(digest(cfg.accessCode), digest(expected))) {
-      throw new StudyError(401, 'Inserisci il codice classe corretto in Impostazioni.')
-    }
-  }
   const modelName = vision ? 'visionModel' : 'textModel'
-  const envModel = vision ? env.NVIDIA_VISION_MODEL : env.NVIDIA_TEXT_MODEL
-  const model = (usingServer ? envModel : cfg[modelName] || envModel)?.trim() || defaults[modelName]
+  const envModel = vision ? env.NVIDIA_VISION_MODEL : undefined
+  const model = envModel?.trim() || defaults[modelName]
   if (!/^[\w.-]+(?:\/[\w.-]+)+$/.test(model)) throw new StudyError(400, 'ID del modello NVIDIA non valido.')
-  const format = (usingServer ? env.NVIDIA_VISION_FORMAT : cfg.visionFormat || env.NVIDIA_VISION_FORMAT) || defaults.visionFormat
-  return { keys: [...new Set(usingServer ? shared : personal)], model, format }
+  const format = env.NVIDIA_VISION_FORMAT || defaults.visionFormat
+  return { key, model, format }
 }
 
 function providerError(status, model) {
-  if (status === 429) return new StudyError(429, 'Quota NVIDIA raggiunta. Riprova tra poco o verifica la disponibilità delle chiavi.')
+  if (status === 429) return new StudyError(429, 'Quota NVIDIA raggiunta. Riprova tra poco.')
   if (status === 401 || status === 403) return new StudyError(502, 'NVIDIA ha rifiutato le credenziali o l’accesso al modello ' + model + '.')
   if ([400, 404, 422].includes(status)) return new StudyError(502, 'NVIDIA ha rifiutato la richiesta per ' + model + '. Verifica che l’ID e il formato Vision siano supportati dal tuo account.')
   return new StudyError(502, 'Il servizio NVIDIA non ha completato la richiesta. Riprova tra poco.')
 }
 
-async function completion(messages, configuration, action, fetcher) {
-  const { keys, model } = configuration
+async function completion(messages, configuration, action, fetcher, timeout) {
+  const { key, model } = configuration
   const maxTokens = { ocr: 4600, classify: 650, digest: 1000, generate: 7600 }
   const payload = { model, messages, stream: false, temperature: 0.15, max_tokens: maxTokens[action] }
   if (model === 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning') payload.reasoning_budget = 256
   if (['nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia/nemotron-3-super-120b-a12b'].includes(model)) payload.chat_template_kwargs = { enable_thinking: false }
-  const signal = AbortSignal.timeout(25000)
-  for (const [index, key] of keys.entries()) {
-    let response
-    try {
-      response = await fetcher(endpoint, {
-        method: 'POST', signal, redirect: 'error',
-        headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify(payload)
-      })
-    } catch {
-      throw new StudyError(504, 'NVIDIA non ha risposto in tempo o non è raggiungibile. Riprova.')
-    }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {})
-      if ([429, 401, 403].includes(response.status) && index + 1 < keys.length) continue
-      throw providerError(response.status, model)
-    }
-    let result
-    try { result = await response.json() } catch { throw new StudyError(502, 'Risposta NVIDIA illeggibile.') }
-    const choice = result.choices?.[0]
-    if (choice?.finish_reason === 'length') throw new StudyError(502, 'Il modello ha interrotto la risposta. Prova con meno contenuti o un modello diverso.')
-    const answer = choice?.message?.content?.trim?.()
-    if (!answer) throw new StudyError(502, 'Il modello non ha restituito contenuti.')
-    return answer
+  const signal = AbortSignal.timeout(timeout)
+  let response
+  try {
+    response = await fetcher(endpoint, {
+      method: 'POST', signal, redirect: 'error',
+      headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(payload)
+    })
+  } catch {
+    throw new StudyError(504, 'NVIDIA non ha risposto in tempo o non è raggiungibile. Riprova.')
   }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    throw providerError(response.status, model)
+  }
+  let result
+  try { result = await response.json() } catch { throw new StudyError(502, 'Risposta NVIDIA illeggibile.') }
+  const choice = result.choices?.[0]
+  if (choice?.finish_reason === 'length') throw new StudyError(502, 'Il modello ha interrotto la risposta. Prova con meno contenuti o un modello diverso.')
+  const answer = choice?.message?.content?.trim?.()
+  if (!answer) throw new StudyError(502, 'Il modello non ha restituito contenuti.')
+  return answer
 }
 
 function decode(answer, schema, predicate = () => true) {
@@ -93,11 +76,13 @@ export async function runStudy(body, env = process.env, fetcher = fetch) {
   const request = input.safeParse(body)
   const config = credentials.safeParse(body?.config)
   if (!request.success || !config.success) return [400, { error: 'Richiesta non valida o contenuto oltre il limite.' }]
+  const denied = classAccessError(config.data.accessCode, env)
+  if (denied) return denied
   const data = request.data
   try {
-    const chosen = selectedConfig(data.action, config.data, env)
+    const chosen = selectedConfig(data.action, env)
     const answer = await completion(
-      data.action === 'ocr' ? ocrMessages(data.image, chosen.format) : messagesFor(data), chosen, data.action, fetcher
+      data.action === 'ocr' ? ocrMessages(data.image, chosen.format) : messagesFor(data), chosen, data.action, fetcher, env.NETLIFY ? 25000 : 45000
     )
     if (data.action === 'ocr') return [200, { text: /^(\[NESSUN TESTO\]|\[illeggibile\])[.!]?$/i.test(answer) ? '' : answer }]
     if (data.action === 'digest') return [200, { text: answer }]

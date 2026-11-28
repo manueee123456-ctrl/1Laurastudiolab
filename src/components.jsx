@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, Download, KeyRound, LoaderCircle, RotateCcw, X } from 'lucide-react'
-import { defaults } from './domain.js'
+import { ArrowLeft, ArrowRight, Check, Download, LoaderCircle, RotateCcw, X } from 'lucide-react'
 
 export function Modal({ title, onClose, children }) {
   const element = useRef(null)
@@ -13,37 +12,6 @@ export function Modal({ title, onClose, children }) {
     <div className="dialog-head"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="Chiudi"><X size={20}/></button></div>
     {children}
   </dialog>
-}
-
-export function Settings({ config, onSave, onClose }) {
-  const [draft, setDraft] = useState(config)
-  const field = (key, label, placeholder, secret = false) => <label className="field">
-    <span>{label}</span>
-    <input type={secret ? 'password' : 'text'} value={draft[key] || ''} placeholder={placeholder}
-      maxLength={secret ? (key === 'accessCode' ? 256 : 512) : 150} autoComplete="off" spellCheck={false}
-      onChange={event => setDraft({ ...draft, [key]: event.target.value })}/>
-  </label>
-  return <Modal title="Impostazioni NVIDIA" onClose={onClose}>
-    <form className="settings-form" onSubmit={event => { event.preventDefault(); onSave(draft) }}>
-      <p className="secondary"><KeyRound size={15}/> Per usare l’IA della classe, inserisci il codice ricevuto dal gestore. Puoi anche usare chiavi NVIDIA personali.</p>
-      {field('accessCode', 'Codice classe', 'Inserisci il codice della classe', true)}
-      <div className="field-grid">
-        {field('visionKey', 'Chiave Vision', 'nvapi-…', true)}
-        {field('textKey', 'Chiave testo', 'nvapi-…', true)}
-      </div>
-      <details>
-        <summary>Modelli e formato Vision</summary>
-        {field('visionModel', 'Modello Vision', defaults.visionModel)}
-        {field('textModel', 'Modello testo', defaults.textModel)}
-        <label className="field"><span>Formato immagine</span><select aria-label="Formato immagine" value={draft.visionFormat || ''} onChange={event => setDraft({ ...draft, visionFormat: event.target.value })}>
-          <option value="">Predefinito del server</option><option value="image_url">URL immagine (image_url)</option><option value="inline">Immagine incorporata (HTML)</option>
-        </select></label>
-        <small>Questi valori si applicano quando usi chiavi personali. Il gestore configura i modelli condivisi sul server.</small>
-      </details>
-      <label className="check-line"><input type="checkbox" checked={Boolean(draft.remember)} onChange={event => setDraft({ ...draft, remember: event.target.checked })}/> Ricorda le credenziali su questo dispositivo</label>
-      <div className="dialog-actions"><button type="button" className="button" onClick={onClose}>Annulla</button><button className="button primary" type="submit">Salva impostazioni</button></div>
-    </form>
-  </Modal>
 }
 
 function Formula({ tex }) {
@@ -68,8 +36,10 @@ function StudyBlock({ block }) {
   return <p>{block.text}</p>
 }
 
-function Summary({ data }) {
-  return <article className="summary-output">
+function Summary({ data, subject }) {
+  return <article className="summary-output document-preview">
+    <p className="detail-label">{subject}</p>
+    <h3 className="document-title">{data.title}</h3>
     <p className="summary-intro">{data.intro}</p>
     {data.sections.map((section, index) => <section key={index}>
       <h3>{index + 1}. {section.title}</h3>
@@ -151,12 +121,13 @@ function Quiz({ data }) {
 export function Result({ result, onClose, subject, anchor }) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  async function download() {
+  async function download(format) {
     setPending(true)
     setError('')
     try {
-      const { exportPdf, exportSlides } = await import('./export.js')
-      if (result.kind === 'summary') await exportPdf(result.data, subject)
+      const { exportPdf, exportSlides, exportWord } = await import('./export.js')
+      if (format === 'docx') await exportWord(result.data, subject)
+      else if (format === 'pdf') await exportPdf(result.data, subject)
       else await exportSlides(result.data, subject)
     } catch {
       setError('Impossibile creare il file. Riprova.')
@@ -167,41 +138,15 @@ export function Result({ result, onClose, subject, anchor }) {
     <div className="result-header">
       <div><span className="detail-label">{label}</span><h2>{result.data.title}</h2></div>
       <div className="result-actions">
-        {result.kind !== 'quiz' && <button className="button primary" onClick={download} disabled={pending}>{pending ? <LoaderCircle className="spin" size={17}/> : <Download size={17}/>} Scarica {result.kind === 'summary' ? 'PDF' : 'PPTX'}</button>}
+        {result.kind !== 'quiz' && <button className="button primary" onClick={() => download(result.kind === 'summary' ? 'pdf' : 'pptx')} disabled={pending}>{pending ? <LoaderCircle className="spin" size={17}/> : <Download size={17}/>} Scarica {result.kind === 'summary' ? 'PDF' : 'PPTX'}</button>}
+        {result.kind === 'summary' && <button className="button" onClick={() => download('docx')} disabled={pending}><Download size={17}/> Scarica Word</button>}
         <button className="icon-button" onClick={onClose} aria-label="Chiudi il risultato"><X size={19}/></button>
       </div>
     </div>
     {error && <p className="notice error" role="alert">{error}</p>}
-    {result.kind === 'summary' && <Summary data={result.data}/>}
+    {result.kind === 'summary' && <Summary data={result.data} subject={subject}/>}
     {result.kind === 'slides' && <Slideshow data={result.data} subject={subject}/>}
     {result.kind === 'quiz' && <Quiz data={result.data}/>}
   </section>
 }
 
-export function CloudSettings({ connected, currentCode, onClose, onConnect, onCreate, onRefresh, onDisconnect, onCopyLocal, pending, error }) {
-  const [entered, setEntered] = useState('')
-  const [visible, setVisible] = useState(false)
-  return <Modal title="Libreria cloud" onClose={pending ? () => {} : onClose}>
-    {connected ? <div className="settings-form">
-      <p className="secondary">Conserva il tuo codice personale. Puoi usarlo per aprire gli stessi materiali su un altro dispositivo.</p>
-      <label className="field"><span>Codice personale</span><input type={visible ? 'text' : 'password'} readOnly value={currentCode} onFocus={event => event.target.select()}/></label>
-      <label className="check-line"><input type="checkbox" checked={visible} onChange={event => setVisible(event.target.checked)}/> Mostra il codice personale</label>
-      <p className="secondary">Turso salva il testo estratto e la materia. Gli originali restano sul dispositivo che li ha caricati.</p>
-      {error && <p className="notice error" role="alert">{error}</p>}
-      <div className="dialog-actions">
-        <button className="button" disabled={pending} onClick={onCopyLocal}>Copia materiali locali</button>
-        <button className="button" disabled={pending} onClick={onRefresh}>Aggiorna libreria</button>
-        <button className="button" disabled={pending} onClick={onDisconnect}>Torna alla libreria locale</button>
-      </div>
-    </div> : <form className="settings-form" onSubmit={event => { event.preventDefault(); onConnect(entered.trim()) }}>
-      <p className="secondary">Crea una libreria personale con il codice classe che hai salvato nelle Impostazioni. Per aprirla su un altro dispositivo ti basterà il tuo codice personale.</p>
-      <label className="field"><span>Codice personale</span><input type="password" value={entered} onChange={event => setEntered(event.target.value)} maxLength={55} autoComplete="off" spellCheck={false}/></label>
-      {error && <p className="notice error" role="alert">{error}</p>}
-      <div className="dialog-actions">
-        <button type="button" className="button" disabled={pending} onClick={onCreate}>Crea libreria</button>
-        <button type="submit" className="button primary" disabled={pending || entered.trim().length !== 43}>Apri libreria</button>
-      </div>
-    </form>}
-    {pending && <p className="notice" role="status"><LoaderCircle className="spin" size={17}/> Operazione in corso…</p>}
-  </Modal>
-}

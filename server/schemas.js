@@ -3,14 +3,8 @@ import { subjects } from '../src/domain.js'
 
 const word = (max) => z.string().trim().min(1).max(max)
 export const subjectId = z.enum(subjects.map(({ id }) => id))
-export const credentials = z.object({
-  visionKey: z.string().trim().max(512).optional(),
-  textKey: z.string().trim().max(512).optional(),
-  accessCode: z.string().trim().max(256).optional(),
-  visionModel: z.string().trim().max(150).optional(),
-  textModel: z.string().trim().max(150).optional(),
-  visionFormat: z.enum(['inline', 'image_url']).optional()
-}).default({})
+export const accessCode = z.string().trim().max(256).optional()
+export const credentials = z.object({ accessCode }).default({})
 
 export const input = z.discriminatedUnion('action', [
   z.object({ action: z.literal('ocr'), image: z.string().max(1750000).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/) }),

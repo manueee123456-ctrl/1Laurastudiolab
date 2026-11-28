@@ -1,4 +1,4 @@
-import { del, get, set } from 'idb-keyval'
+import { chunkSize } from './shared-files.js'
 
 export async function cloudRequest(action, payload = {}) {
   const response = await fetch('/api/library', {
@@ -12,12 +12,6 @@ export async function cloudRequest(action, payload = {}) {
   return result
 }
 
-async function originalPrefix(code) {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(code))
-  const owner = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
-  return 'studiolab:cloud-original:' + owner + ':'
-}
-
 export async function cloudMaterials(code) {
   const all = []
   let after
@@ -26,30 +20,58 @@ export async function cloudMaterials(code) {
     all.push(...materials)
     after = next
   } while (after)
-  const prefix = await originalPrefix(code)
-  return Promise.all(all.map(async file => ({ ...file, source: await get(prefix + file.id).catch(() => undefined) })))
+  return all
 }
 
-export async function addCloudMaterial(code, file) {
+function encodeChunk(bytes) {
+  const pieces = []
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    pieces.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)))
+  }
+  return btoa(pieces.join(''))
+}
+
+export async function addCloudMaterial(code, file, report) {
   const { source, ...material } = file
-  await cloudRequest('add', { code, material: { ...material, size: source.size } })
-  // The cloud backup is already committed if this device cannot retain the original.
-  await set(await originalPrefix(code) + file.id, source).catch(() => {})
+  const size = source.size
+  const total = Math.ceil(size / chunkSize)
+  for (let index = 0; index < total; index += 4) {
+    report('Caricamento originale · ' + Math.min(index + 4, total) + '/' + total)
+    await Promise.all(Array.from({ length: Math.min(4, total - index) }, async (_, offset) => {
+      const part = index + offset
+      const bytes = new Uint8Array(await source.slice(part * chunkSize, (part + 1) * chunkSize).arrayBuffer())
+      return cloudRequest('uploadChunk', { code, id: file.id, part, payload: encodeChunk(bytes) })
+    }))
+  }
+  await cloudRequest('add', { code, material: { ...material, size } })
 }
 
 export async function deleteCloudMaterial(code, id) {
   await cloudRequest('delete', { code, id })
-  await del(await originalPrefix(code) + id).catch(() => {})
+}
+
+export async function downloadCloudOriginal(code, file) {
+  const chunks = []
+  const total = Math.ceil(file.size / chunkSize)
+  for (let index = 0; index < total; index += 4) {
+    const batch = await Promise.all(Array.from({ length: Math.min(4, total - index) }, async (_, offset) => {
+      const { payload } = await cloudRequest('downloadChunk', { code, id: file.id, part: index + offset })
+      return Uint8Array.from(atob(payload), character => character.charCodeAt(0))
+    }))
+    chunks.push(...batch)
+  }
+  const source = new Blob(chunks, { type: 'application/octet-stream' })
+  if (source.size !== file.size) throw new Error('Il file originale è incompleto. Riprova.')
+  return { ...file, source }
 }
 
 export async function cloudText(code, file) {
-  if (!code || file.text) return file
+  if (file.text) return file
   const { text } = await cloudRequest('read', { code, id: file.id })
   return { ...file, text }
 }
 
 export async function hydrateMaterials(code, files) {
-  if (!code) return files
   const hydrated = []
   for (let index = 0; index < files.length; index += 4) {
     hydrated.push(...await Promise.all(files.slice(index, index + 4).map(file => cloudText(code, file))))

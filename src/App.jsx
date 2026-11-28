@@ -1,19 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowDownToLine, ArrowRight, Atom, BookOpen, BookOpenCheck, Calculator, Check, Church, Cloud, CircleAlert, CircleHelp, Code2,
+  ArrowDownToLine, ArrowRight, Atom, BookOpen, BookOpenCheck, Calculator, Check, Church, CircleAlert, CircleHelp, Code2,
   Dumbbell, FileImage, FileText, FlaskConical, FolderOpen, Globe2, House, Landmark, Languages, Layers3, LayoutDashboard,
-  Leaf, LoaderCircle, Moon, PanelLeftClose, PanelLeftOpen, Presentation, Ruler, Scale, Settings2, Sparkles, Sun, UploadCloud, X
+  Leaf, LoaderCircle, Moon, PanelLeftClose, PanelLeftOpen, Presentation, Ruler, Scale, LogOut, RefreshCw, KeyRound, Sparkles, Sun, UploadCloud, X
 } from 'lucide-react'
 import { subjects, subjectById } from './domain.js'
-import { CloudSettings, Modal, Result, Settings } from './components.jsx'
-import { deleteMaterial, downloadOriginal, generateStudy, getMaterials, saveMaterial } from './study-client.js'
-import { addCloudMaterial, cloudMaterials, cloudRequest, cloudText, deleteCloudMaterial, hydrateMaterials } from './cloud.js'
-import { demoOutput, makeDemo } from './demo.js'
+import { Modal, Result } from './components.jsx'
+import { downloadOriginal, generateStudy } from './study-client.js'
+import { addCloudMaterial, cloudMaterials, cloudRequest, cloudText, deleteCloudMaterial, downloadCloudOriginal, hydrateMaterials } from './cloud.js'
 
 const icons = { Atom, BookOpen, Calculator, Church, Code2, Dumbbell, FlaskConical, Globe2, Landmark, Languages, Leaf, Ruler, Scale }
 const formats = '.jpg,.jpeg,.png,.webp,.pdf,.txt,.docx,.pptx'
 const generators = [
-  { kind: 'summary', title: 'Schema PDF', description: 'Definizioni, formule e concetti chiave.', icon: FileText, tone: 'purple' },
+  { kind: 'summary', title: 'Documento di studio', description: 'Definizioni, formule e concetti chiave.', icon: FileText, tone: 'purple' },
   { kind: 'slides', title: 'Presentazione', description: 'Ripassa con slide da sfogliare.', icon: Presentation, tone: 'blue' },
   { kind: 'quiz', title: 'Quiz', description: 'Mettiti alla prova e scopri cosa ripassare.', icon: CircleHelp, tone: 'peach' }
 ]
@@ -94,19 +93,18 @@ function JobQueue({ jobs, active, onRetry, onDismiss }) {
   </section>
 }
 
-function MaterialList({ files, subject, selection, onSelect, openFile, loading, onDemo, canDemo, blocked }) {
+function MaterialList({ files, subject, selection, onSelect, openFile, blocked }) {
   return <section className="materials" aria-label="Materiali">
-    <div className="section-row"><div><h2>{subject ? 'Materiali della materia' : 'I tuoi materiali'}</h2><p className="secondary">{materialCount(files.length)}</p></div>
+    <div className="section-row"><div><h2>{subject ? 'Materiali della materia' : 'Materiali della classe'}</h2><p className="secondary">{materialCount(files.length)}</p></div>
       {subject && files.length > 0 && <button className="button small" disabled={blocked} onClick={() => onSelect(selection.size === files.length ? new Set() : new Set(files.map(file => file.id)))}>
         {selection.size === files.length ? 'Deseleziona tutti' : 'Seleziona tutti'}
       </button>}
     </div>
-    {loading ? <div className="empty panel"><LoaderCircle className="spin" size={24}/><p>Caricamento dei materiali…</p></div> :
-      !files.length ? <div className="empty panel">
+    {!files.length ? <div className="empty panel">
         <span className="empty-icon"><FolderOpen size={26} strokeWidth={1.7}/></span>
-        <h3>{subject ? 'Questa materia è ancora vuota' : 'I tuoi materiali appariranno qui'}</h3>
+        <h3>{subject ? 'Questa materia è ancora vuota' : 'La libreria della classe è ancora vuota'}</h3>
         <p>Carica un file. StudioLab individuerà la materia e lo archivierà.</p>
-        {canDemo && <button className="text-button" onClick={onDemo} disabled={blocked}>Prova con un esempio <ArrowRight size={15}/></button>}
+
       </div> :
       <ul className="files panel">{files.map(file => {
         const item = subjectById[file.subject]
@@ -171,17 +169,18 @@ function GeneratorPanel({ files, scope, setScope, selection, focus, setFocus, co
   </section>
 }
 
-function FileDetail({ file, close, move, remove, cloudCode }) {
+function FileDetail({ file, close, move, remove, accessCode }) {
   const [subject, setSubject] = useState(file.subject)
   const [confirm, setConfirm] = useState(false)
   const [text, setText] = useState(file.text || '')
   const [textError, setTextError] = useState('')
+  const [downloading, setDownloading] = useState(false)
   useEffect(() => {
     let live = true
-    cloudText(cloudCode, file).then(value => { if (live) setText(value.text) })
+    cloudText(accessCode, file).then(value => { if (live) setText(value.text) })
       .catch(failure => { if (live) setTextError(failure.message) })
     return () => { live = false }
-  }, [cloudCode, file])
+  }, [accessCode, file])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   async function change(callback) {
@@ -204,33 +203,61 @@ function FileDetail({ file, close, move, remove, cloudCode }) {
     </div>
     <details className="transcription"><summary>Testo estratto</summary><pre>{textError || text || 'Caricamento del testo…'}</pre></details>
     {error && <p className="notice error" role="alert">{error}</p>}
-    {confirm && <p className="notice" role="status">Vuoi eliminare il file da questo dispositivo?</p>}
+    {confirm && <p className="notice" role="status">Vuoi eliminare questo file per tutta la classe?</p>}
     <div className="dialog-actions">
       <button className="button danger" disabled={pending} onClick={() => confirm ? change(() => remove(file)) : setConfirm(true)}>{confirm ? 'Conferma eliminazione' : 'Elimina'}</button>
-      {cloudCode && !file.source && <small className="secondary">Originale disponibile sul dispositivo di caricamento.</small>}
-      {file.source && <button className="button primary" onClick={() => downloadOriginal(file)}><ArrowDownToLine size={17}/> Scarica originale</button>}
+      <button className="button primary" disabled={downloading || pending} onClick={async () => {
+        setError('')
+        setDownloading(true)
+        try { downloadOriginal(await downloadCloudOriginal(accessCode, file)) }
+        catch (failure) { setError(failure.message) }
+        finally { setDownloading(false) }
+      }}>{downloading ? <LoaderCircle className="spin" size={17}/> : <ArrowDownToLine size={17}/>} Scarica originale</button>
     </div>
   </Modal>
+}
+
+function savedClassCode() {
+  try { return sessionStorage.getItem('studiolab-class') || '' } catch { return '' }
+}
+
+function ClassEntry({ pending, error, enter }) {
+  const [code, setCode] = useState('')
+  return <main className="class-entry">
+    <section className="panel class-entry-card">
+      <Logo/>
+      <h1>Accedi allo spazio di studio</h1>
+      <p className="secondary">Inserisci il codice classe per aprire la libreria condivisa.</p>
+      <form className="settings-form" onSubmit={event => { event.preventDefault(); enter(code.trim()) }}>
+        <label className="field">
+          <span>Codice classe</span>
+          <input type="password" value={code} onChange={event => setCode(event.target.value)} maxLength={256} disabled={pending} required autoFocus autoComplete="off"/>
+        </label>
+        {error && <p className="notice error" role="alert">{error}</p>}
+        <button className="button primary" type="submit" disabled={!code.trim() || pending}>
+          {pending ? <LoaderCircle className="spin" size={17}/> : <KeyRound size={17}/>}
+          {pending ? 'Verifica in corso…' : 'Entra in StudioLab'}
+        </button>
+      </form>
+    </section>
+  </main>
 }
 
 export default function App() {
   const [current, setCurrent] = useState('home')
   const [materials, setMaterials] = useState([])
-  const [loading, setLoading] = useState(true)
+
   const [theme, setTheme] = useState(() => local('studiolab-theme', matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'))
-  const [config, setConfig] = useState(() => local('studiolab-config', {}))
-  const [settings, setSettings] = useState(false)
-  const [cloudOpen, setCloudOpen] = useState(false)
-  const [cloudAvailable, setCloudAvailable] = useState(false)
-  const [cloudCode, setCloudCode] = useState('')
-  const [cloudPending, setCloudPending] = useState(false)
-  const cloudLock = useRef(false)
-  const [cloudError, setCloudError] = useState('')
+  const [accessCode, setAccessCode] = useState('')
+  const [entryError, setEntryError] = useState('')
+  const [entering, setEntering] = useState(() => Boolean(savedClassCode()))
+  const [refreshing, setRefreshing] = useState(false)
+  const entryLock = useRef(false)
   const [mobile, setMobile] = useState(false)
   const [detail, setDetail] = useState(null)
   const [jobs, setJobs] = useState([])
   const [uploading, setUploading] = useState(false)
-  const [demoBusy, setDemoBusy] = useState(false)
+
   const [scope, setScope] = useState('all')
   const [selection, setSelection] = useState(new Set())
   const [focus, setFocus] = useState([])
@@ -244,32 +271,12 @@ export default function App() {
   const resultRef = useRef(null)
   const uploadLock = useRef(false)
   const generationLock = useRef(false)
-  const demoLock = useRef(false)
   const subject = subjectById[current]
   const shown = subject ? materials.filter(file => file.subject === current) : materials
 
   useEffect(() => {
-    let live = true
-    async function loadLibrary() {
-      const available = await cloudRequest('status').then(result => result.enabled).catch(() => false)
-      if (!live) return
-      setCloudAvailable(available)
-      const savedCode = local('studiolab-cloud', '')
-      if (available && savedCode) {
-        try {
-          const files = await cloudMaterials(savedCode)
-          if (live) { setMaterials(sortMaterials(files)); setCloudCode(savedCode) }
-          return
-        } catch (failure) {
-          if (live) setError(failure.message + ' È aperta la libreria locale.')
-        }
-      }
-      const files = await getMaterials()
-      if (live) setMaterials(sortMaterials(files))
-    }
-    loadLibrary().catch(() => { if (live) setError('Impossibile accedere alla libreria del browser.') })
-      .finally(() => { if (live) setLoading(false) })
-    return () => { live = false }
+    const saved = savedClassCode()
+    if (saved) enterClass(saved)
   }, [])
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -308,46 +315,52 @@ export default function App() {
     setScope('selected')
     setFocus([])
   }
-  function saveSettings(draft) {
-    setConfig(draft)
+  async function enterClass(code) {
+    if (entryLock.current) return
+    entryLock.current = true
+    setEntering(true)
+    setEntryError('')
     try {
-      putLocal('studiolab-config', draft.remember ? draft : undefined)
-      setStatus('Impostazioni salvate.')
-    } catch { setStatus('Impostazioni attive per questa sessione. Il browser blocca il salvataggio.') }
-    setSettings(false)
+      const files = await cloudMaterials(code)
+      try { sessionStorage.setItem('studiolab-class', code) } catch { /* current page can still use the code */ }
+      setMaterials(sortMaterials(files))
+      setAccessCode(code)
+    } catch (failure) { setEntryError(failure.message) }
+    finally { entryLock.current = false; setEntering(false) }
   }
 
-  function switchLibrary(code, files) {
-    try { putLocal('studiolab-cloud', code || undefined) } catch { /* the current session can still use the code */ }
-    setCloudCode(code)
-    setMaterials(sortMaterials(files))
-    setSelection(new Set())
+  function leaveClass() {
+    try { sessionStorage.removeItem('studiolab-class') } catch { /* storage unavailable */ }
+    setEntryError('')
+    setAccessCode('')
+    setMaterials([])
+    setCurrent('home')
     setScope('all')
+    setSelection(new Set())
     setFocus([])
     setResult(null)
-    setGenerationError('')
-    setError('')
-    setStatus('')
+    setDetail(null)
     setJobs([])
+    setStatus('')
+    setError('')
+    setGenerationError('')
   }
 
-  async function cloudOperation(callback) {
-    if (cloudLock.current) return
-    cloudLock.current = true
-    setCloudPending(true)
-    setCloudError('')
-    try { await callback() }
-    catch (failure) { setCloudError(failure.message || 'Operazione cloud non riuscita.') }
-    finally { cloudLock.current = false; setCloudPending(false) }
-  }
-
-  function openCloud() {
-    setCloudError('')
-    setCloudOpen(true)
+  async function refreshLibrary() {
+    setRefreshing(true)
+    setError('')
+    try {
+      const files = await cloudMaterials(accessCode)
+      const available = new Set(files.map(file => file.id))
+      setMaterials(sortMaterials(files))
+      setSelection(previous => new Set([...previous].filter(id => available.has(id))))
+      setFocus([])
+    } catch (failure) { setError(failure.message) }
+    finally { setRefreshing(false) }
   }
 
   async function processFiles(newJobs, retry = false) {
-    if (uploadLock.current || loading || !newJobs.length) return
+    if (uploadLock.current || refreshing || !newJobs.length) return
     uploadLock.current = true
     setUploading(true)
     setStatus('')
@@ -359,11 +372,11 @@ export default function App() {
       for (const job of newJobs) {
         const report = message => updateJob(job.id, { status: 'running', message })
         try {
-          const material = await importMaterial(job.file, config, report)
+          const material = { ...await importMaterial(job.file, { accessCode }, report), id: job.id }
           report('Materia rilevata: ' + subjectById[material.subject].name + ' · Salvataggio…')
-          if (cloudCode) await addCloudMaterial(cloudCode, material)
-          else await saveMaterial(material)
-          setMaterials(previous => sortMaterials([...previous, material]))
+          await addCloudMaterial(accessCode, material, report)
+          const { source, ...saved } = material
+          setMaterials(previous => sortMaterials([...previous.filter(file => file.id !== saved.id), { ...saved, size: source.size }]))
           updateJob(job.id, { status: 'done', message: 'Salvataggio completato · ' + subjectById[material.subject].name + (material.review ? ' · Da confermare' : '') })
         } catch (failure) {
           updateJob(job.id, { status: 'error', message: failure.message || 'Impossibile leggere il file.' })
@@ -377,19 +390,6 @@ export default function App() {
     }
   }
 
-  async function addDemo() {
-    if (cloudCode || demoLock.current || materials.some(file => file.demo)) return
-    demoLock.current = true
-    setDemoBusy(true)
-    try {
-      const file = makeDemo()
-      await saveMaterial(file)
-      setMaterials(previous => sortMaterials([...previous, file]))
-      navigate(file.subject)
-    } catch { setError('Impossibile salvare l’esempio sul dispositivo.') }
-    finally { demoLock.current = false; setDemoBusy(false) }
-  }
-
   async function generate(kind, inScope, chosen) {
     if (generationLock.current) return
     generationLock.current = true
@@ -399,8 +399,10 @@ export default function App() {
     setBusy({ kind, message: 'Preparazione delle fonti…' })
     try {
       const report = message => setBusy({ kind, message })
-      const data = inScope.every(file => file.demo) ? demoOutput(kind, count, chosen) :
-        await generateStudy({ materials: await hydrateMaterials(cloudCode, inScope), subject: current, focus: chosen, kind, count, config, report })
+      const data = await generateStudy({
+        materials: await hydrateMaterials(accessCode, inScope), subject: current,
+        focus: chosen, kind, count, config: { accessCode }, report
+      })
       setResult({ kind, data })
     } catch (failure) { setGenerationError(failure.message || 'Impossibile generare il contenuto.') }
     finally { setBusy(null); generationLock.current = false }
@@ -408,8 +410,7 @@ export default function App() {
 
   async function move(file, target) {
     const updated = { ...file, subject: target, review: false, reason: '' }
-    if (cloudCode) await cloudRequest('move', { code: cloudCode, id: file.id, subject: target })
-    else await saveMaterial(updated)
+    await cloudRequest('move', { code: accessCode, id: file.id, subject: target })
     setMaterials(previous => previous.map(item => item.id === file.id ? updated : item))
     setSelection(previous => new Set([...previous].filter(id => id !== file.id)))
     setFocus([])
@@ -418,14 +419,16 @@ export default function App() {
   }
 
   async function remove(file) {
-    if (cloudCode) await deleteCloudMaterial(cloudCode, file.id)
-    else await deleteMaterial(file.id)
+    await deleteCloudMaterial(accessCode, file.id)
     setMaterials(previous => previous.filter(item => item.id !== file.id))
     setSelection(previous => new Set([...previous].filter(id => id !== file.id)))
     setFocus([])
     setDetail(null)
     setStatus('Materiale eliminato.')
   }
+
+  if (!accessCode) return <ClassEntry pending={entering} error={entryError} enter={enterClass}/>
+  const working = uploading || Boolean(busy) || refreshing
 
   return <div className="app-shell">
     {mobile && <button className="sidebar-overlay" aria-label="Chiudi le materie" onClick={() => setMobile(false)}/>}
@@ -437,10 +440,10 @@ export default function App() {
           <span className="crumb-home">Spazio di studio</span><span className="crumb-separator">/</span><strong>{subject?.name || 'Panoramica'}</strong>
         </div>
         <div className="top-actions">
-          {cloudAvailable && <button className="button settings-button" disabled={uploading || Boolean(busy) || demoBusy || loading} onClick={openCloud} aria-label="Libreria cloud"><Cloud size={17}/><span>{cloudCode ? 'Cloud attivo' : 'Libreria cloud'}</span></button>}
+          <button className="button settings-button" disabled={working} onClick={refreshLibrary} aria-label="Aggiorna libreria"><RefreshCw className={refreshing ? 'spin' : undefined} size={17}/><span>Aggiorna</span></button>
           <button className="icon-button theme-button" title={theme === 'dark' ? 'Tema chiaro' : 'Tema scuro'} aria-label={theme === 'dark' ? 'Attiva tema chiaro' : 'Attiva tema scuro'}
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? <Sun size={19}/> : <Moon size={18}/>}</button>
-          <button className="button settings-button" onClick={() => setSettings(true)} aria-label="Impostazioni"><Settings2 size={17}/><span>Impostazioni</span></button>
+          <button className="button settings-button" disabled={working} onClick={leaveClass} aria-label="Esci dalla classe"><LogOut size={17}/><span>Esci</span></button>
         </div>
       </header>
       <main className="content">
@@ -453,34 +456,17 @@ export default function App() {
         </section>
         {status && <p className="notice success" role="status"><Check size={18}/>{status}</p>}
         {error && <p className="notice error" role="alert"><CircleAlert size={18}/>{error}<button className="icon-button" onClick={() => setError('')} aria-label="Chiudi l’errore"><X size={17}/></button></p>}
-        <Upload busy={uploading || loading} inputRef={inputRef} onFiles={files => processFiles(files.map(file => ({
+        <Upload busy={working} inputRef={inputRef} onFiles={files => processFiles(files.map(file => ({
           file, id: crypto.randomUUID(), status: 'queued', message: 'In coda'
         })))}/>
-        <JobQueue jobs={jobs} active={uploading} onRetry={job => processFiles([job], true)} onDismiss={() => setJobs([])}/>
-        <MaterialList files={shown} subject={subject} selection={selection} onSelect={selectFiles} openFile={setDetail} loading={loading}
-          onDemo={addDemo} canDemo={!cloudCode && (!subject || current === 'informatica') && !materials.some(file => file.demo)} blocked={Boolean(busy || demoBusy)}/>
+        <JobQueue jobs={jobs} active={working} onRetry={job => processFiles([job], true)} onDismiss={() => setJobs([])}/>
+        <MaterialList files={shown} subject={subject} selection={selection} onSelect={selectFiles} openFile={setDetail} blocked={working}/>
         {subject && shown.length > 0 && <GeneratorPanel key={current} files={shown} selection={selection} scope={scope}
           setScope={value => { setScope(value); setFocus([]) }} focus={focus} setFocus={setFocus} count={count} setCount={setCount}
-          generate={generate} busy={busy} blocked={Boolean(busy)} error={generationError}/>}
+          generate={generate} busy={busy} blocked={working} error={generationError}/>}
         {result && subject && <Result result={result} subject={subject.name} anchor={resultRef} onClose={() => setResult(null)}/>}
       </main>
     </div>
-    {settings && <Settings config={config} onSave={saveSettings} onClose={() => setSettings(false)}/>}
-    {cloudOpen && <CloudSettings connected={Boolean(cloudCode)} currentCode={cloudCode} pending={cloudPending} error={cloudError} onClose={() => setCloudOpen(false)}
-      onConnect={code => cloudOperation(async () => switchLibrary(code, await cloudMaterials(code)))}
-      onCreate={() => cloudOperation(async () => {
-        const { code } = await cloudRequest('create', { accessCode: config.accessCode })
-        switchLibrary(code, [])
-      })}
-      onDisconnect={() => cloudOperation(async () => { switchLibrary('', await getMaterials()); setCloudOpen(false) })}
-      onRefresh={() => cloudOperation(async () => switchLibrary(cloudCode, await cloudMaterials(cloudCode)))}
-      onCopyLocal={() => cloudOperation(async () => {
-        const files = (await getMaterials()).filter(file => !file.demo)
-        try { for (const file of files) await addCloudMaterial(cloudCode, file) }
-        finally { switchLibrary(cloudCode, await cloudMaterials(cloudCode)) }
-        setStatus('Materiali locali copiati nella libreria cloud.')
-        setCloudOpen(false)
-      })}/>}
-    {detail && <FileDetail key={detail.id} file={detail} cloudCode={cloudCode} close={() => setDetail(null)} move={move} remove={remove}/>}
+    {detail && <FileDetail key={detail.id} file={detail} accessCode={accessCode} close={() => setDetail(null)} move={move} remove={remove}/>}
   </div>
 }

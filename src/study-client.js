@@ -1,16 +1,9 @@
-import { del, entries, set } from 'idb-keyval'
-
-const prefix = 'studiolab:material:'
-export const getMaterials = async () => (await entries()).filter(([key]) => String(key).startsWith(prefix)).map(([, value]) => value)
-export const saveMaterial = material => set(prefix + material.id, material)
-export const deleteMaterial = id => del(prefix + id)
-
 export async function study(action, payload, config) {
   const response = await fetch('/api/study', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ...payload, config }),
-    signal: AbortSignal.timeout(32000)
+    signal: AbortSignal.timeout(52000)
   }).catch(() => { throw new Error('Connessione al server interrotta. Riprova.') })
   const data = await response.json().catch(() => null)
   if (!response.ok || !data) throw new Error(data?.error || 'Il servizio IA non è disponibile. Controlla il deploy e riprova.')

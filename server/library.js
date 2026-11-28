@@ -1,33 +1,36 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { classAccessError } from './access.js'
+import { chunkSize, maxFileSize } from '../src/shared-files.js'
 import { createClient } from '@libsql/client/web'
 import { z } from 'zod'
-import { subjectId } from './schemas.js'
+import { accessCode, subjectId } from './schemas.js'
 
 const id = z.uuid()
-const code = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
+const owner = 'studiolab:classe'
+const part = z.number().int().min(0).max(Math.ceil(maxFileSize / chunkSize) - 1)
 const material = z.object({
   id, subject: subjectId, name: z.string().min(1).max(300),
   title: z.string().min(1).max(100), topics: z.array(z.string().min(1).max(100)).min(1).max(8),
   ext: z.enum(['jpg', 'jpeg', 'png', 'webp', 'pdf', 'docx', 'pptx', 'txt']),
   review: z.boolean(), reason: z.string().max(220), warning: z.string().max(220).optional(),
-  date: z.number().int().nonnegative(), size: z.number().int().nonnegative().max(30 * 1024 * 1024),
+  date: z.number().int().nonnegative(), size: z.number().int().positive().max(maxFileSize),
   text: z.string().min(1).max(500000)
 })
 const input = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('create'), accessCode: z.string().trim().max(256).optional() }),
-  z.object({ action: z.literal('list'), code, after: id.optional() }),
-  z.object({ action: z.literal('read'), code, id }),
-  z.object({ action: z.literal('add'), code, material }),
-  z.object({ action: z.literal('move'), code, id, subject: subjectId }),
-  z.object({ action: z.literal('delete'), code, id })
+  z.object({ action: z.literal('list'), code: accessCode, after: id.optional() }),
+  z.object({ action: z.literal('read'), code: accessCode, id }),
+  z.object({ action: z.literal('uploadChunk'), code: accessCode, id, part, payload: z.base64().min(4).max(chunkSize / 3 * 4) }),
+  z.object({ action: z.literal('downloadChunk'), code: accessCode, id, part }),
+  z.object({ action: z.literal('add'), code: accessCode, material }),
+  z.object({ action: z.literal('move'), code: accessCode, id, subject: subjectId }),
+  z.object({ action: z.literal('delete'), code: accessCode, id })
 ])
-const digest = value => createHash('sha256').update(value).digest()
 const schema = [
-  'CREATE TABLE IF NOT EXISTS studiolab_libraries (owner TEXT PRIMARY KEY)',
-  'CREATE TABLE IF NOT EXISTS studiolab_materials (owner TEXT NOT NULL, id TEXT NOT NULL, metadata TEXT NOT NULL, extracted_text TEXT NOT NULL, PRIMARY KEY (owner, id))'
+  "CREATE TABLE IF NOT EXISTS studiolab_materials (owner TEXT NOT NULL, id TEXT NOT NULL, metadata TEXT NOT NULL, extracted_text TEXT NOT NULL, PRIMARY KEY (owner, id))",
+  "CREATE TABLE IF NOT EXISTS studiolab_shared_chunks (id TEXT NOT NULL, part INTEGER NOT NULL, payload TEXT NOT NULL, bytes INTEGER NOT NULL, PRIMARY KEY (id, part))"
 ]
 
 let client
+let initialization
 function getClient(env) {
   if (!client) {
     const url = new URL(env.TURSO_DATABASE_URL)
@@ -39,29 +42,25 @@ function getClient(env) {
 }
 
 export async function runLibrary(body, env = process.env, database) {
-  if (body?.action === 'status') return [200, { enabled: Boolean(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN) }]
   const parsed = input.safeParse(body)
   if (!parsed.success) return [400, { error: 'Dati della libreria non validi.' }]
-  if (!database && !(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN)) return [503, { error: 'Il gestore deve configurare Turso.' }]
   const data = parsed.data
+  const denied = classAccessError(data.code, env)
+  if (denied) return denied
+  if (!database && !(env.TURSO_DATABASE_URL && env.TURSO_AUTH_TOKEN)) {
+    return [503, { error: 'Il gestore deve configurare il database della classe.' }]
+  }
   try {
-    if (data.action === 'create') {
-      const expected = env.CLASS_ACCESS_CODE?.trim()
-      if (!expected) return [503, { error: 'Il gestore deve configurare il codice classe prima di creare librerie.' }]
-      if (!data.accessCode || !timingSafeEqual(digest(expected), digest(data.accessCode))) {
-        return [401, { error: 'Inserisci il codice classe nelle Impostazioni.' }]
-      }
-      const db = database || getClient(env)
-      await db.batch(schema, 'write')
-      const secret = randomBytes(32).toString('base64url')
-      await db.execute({ sql: 'INSERT INTO studiolab_libraries (owner) VALUES (?)', args: [digest(secret).toString('hex')] })
-      return [200, { code: secret }]
-    }
     const db = database || getClient(env)
-    const owner = digest(data.code).toString('hex')
+    if (database) await db.batch(schema, 'write')
+    else {
+      initialization ??= db.batch(schema, 'write').catch(error => {
+        initialization = undefined
+        throw error
+      })
+      await initialization
+    }
     const execute = (sql, ...args) => db.execute({ sql, args })
-    const account = await execute('SELECT 1 FROM studiolab_libraries WHERE owner = ?', owner)
-    if (!account.rows.length) return [401, { error: 'Codice personale non valido.' }]
     switch (data.action) {
       case 'list': {
         const { rows } = await execute(
@@ -75,13 +74,37 @@ export async function runLibrary(body, env = process.env, database) {
         const { rows } = await execute('SELECT extracted_text FROM studiolab_materials WHERE owner = ? AND id = ?', owner, data.id)
         return rows.length ? [200, { text: rows[0].extracted_text }] : [404, { error: 'Materiale non trovato. Aggiorna la libreria.' }]
       }
-      case 'add': {
-        const { text, ...metadata } = data.material
+      case 'uploadChunk': {
+        const bytes = Buffer.from(data.payload, 'base64').length
+        if (!bytes || bytes > chunkSize) return [400, { error: 'Dimensione della parte non valida.' }]
         await execute(
-          'INSERT INTO studiolab_materials (owner, id, metadata, extracted_text) VALUES (?, ?, ?, ?) ON CONFLICT(owner, id) DO NOTHING',
-          owner, metadata.id, JSON.stringify(metadata), text
+          'INSERT INTO studiolab_shared_chunks (id, part, payload, bytes) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM studiolab_materials WHERE owner = ? AND id = ?) ON CONFLICT(id, part) DO UPDATE SET payload = excluded.payload, bytes = excluded.bytes',
+          data.id, data.part, data.payload, bytes, owner, data.id
         )
         return [200, { saved: true }]
+      }
+      case 'downloadChunk': {
+        const { rows } = await execute(
+          'SELECT c.payload FROM studiolab_shared_chunks c JOIN studiolab_materials m ON m.id = c.id WHERE m.owner = ? AND c.id = ? AND c.part = ?',
+          owner, data.id, data.part
+        )
+        return rows.length ? [200, { payload: rows[0].payload }] : [404, { error: 'File originale non trovato.' }]
+      }
+      case 'add': {
+        const { text, ...metadata } = data.material
+        const parts = Math.ceil(metadata.size / chunkSize)
+        const last = metadata.size - (parts - 1) * chunkSize
+        const result = await execute(
+          `INSERT INTO studiolab_materials (owner, id, metadata, extracted_text)
+            SELECT ?, ?, ?, ? FROM studiolab_shared_chunks WHERE id = ?
+            GROUP BY id HAVING COUNT(*) = ? AND MIN(part) = 0 AND MAX(part) = ?
+              AND SUM(CASE WHEN bytes = CASE WHEN part = ? THEN ? ELSE ? END THEN 1 ELSE 0 END) = COUNT(*)
+            ON CONFLICT(owner, id) DO NOTHING`,
+          owner, metadata.id, JSON.stringify(metadata), text, metadata.id, parts, parts - 1, parts - 1, last, chunkSize
+        )
+        if (result.rowsAffected) return [200, { saved: true }]
+        const previous = await execute('SELECT 1 FROM studiolab_materials WHERE owner = ? AND id = ?', owner, metadata.id)
+        return previous.rows.length ? [200, { saved: true }] : [409, { error: 'Caricamento del file incompleto. Riprova.' }]
       }
       case 'move': {
         const result = await execute(
@@ -91,7 +114,10 @@ export async function runLibrary(body, env = process.env, database) {
         return result.rowsAffected ? [200, { saved: true }] : [404, { error: 'Materiale non trovato. Aggiorna la libreria.' }]
       }
       case 'delete':
-        await execute('DELETE FROM studiolab_materials WHERE owner = ? AND id = ?', owner, data.id)
+        await db.batch([
+          { sql: 'DELETE FROM studiolab_materials WHERE owner = ? AND id = ?', args: [owner, data.id] },
+          { sql: 'DELETE FROM studiolab_shared_chunks WHERE id = ?', args: [data.id] }
+        ], 'write')
         return [200, { saved: true }]
     }
   } catch {

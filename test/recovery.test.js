@@ -38,3 +38,20 @@ test('il recupero del digest mantiene il filtro e non aggira il codice classe', 
 test('un testo troppo breve non produce un quiz inventato', () => {
   assert.throws(() => localStudy({ ...options, kind: 'quiz', count: 15 }), /15/)
 })
+
+test('la scelta degli estratti interrompe l’attesa del modello', async t => {
+  const controller = new AbortController()
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', (_, { signal }) => {
+    calls++
+    return new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+  })
+  const pending = generateStudy({ ...options, kind: 'summary', signal: controller.signal })
+  controller.abort()
+  const data = await pending
+  assert.equal(calls, 1)
+  assert.ok(data.localNotice)
+  assert.match(data.sections[0].blocks[0].text, /router/)
+})

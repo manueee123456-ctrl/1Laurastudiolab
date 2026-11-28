@@ -1,9 +1,9 @@
-async function requestStudy(action, payload, config) {
+async function requestStudy(action, payload, config, signal) {
   const response = await fetch('/api/study', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ...payload, config }),
-    signal: AbortSignal.timeout(58000)
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(58000)]) : AbortSignal.timeout(58000)
   }).catch(() => { throw Object.assign(new Error('Connessione al server interrotta. Riprova.'), { code: 'NETWORK_ERROR' }) })
   const data = await response.json().catch(() => null)
   if (!response.ok || !data) {
@@ -20,16 +20,16 @@ export function serviceUnavailable(failure) {
     failure.status === 429 || failure.status >= 500
 }
 
-export async function study(action, payload, config, report) {
+export async function study(action, payload, config, report, signal) {
   try {
-    return await requestStudy(action, payload, config)
+    return await requestStudy(action, payload, config, signal)
   } catch (failure) {
     const retryOcr = action === 'ocr' && failure.code === 'OCR_LENGTH'
     const retryClassify = action === 'classify' && failure.code === 'CLASSIFY_LENGTH'
     const gatewayFailure = !failure.code && [502, 503, 504].includes(failure.status)
     if (!retryOcr && !retryClassify && failure.code !== 'MODEL_UNAVAILABLE' && !gatewayFailure) throw failure
     report?.(action === 'ocr' ? 'Nuova lettura della pagina con Nemotron Nano Omni…' : 'Nuovo tentativo con un altro modello…')
-    return requestStudy(action, { ...payload, retryLength: true }, config)
+    return requestStudy(action, { ...payload, retryLength: true }, config, signal)
   }
 }
 
@@ -69,7 +69,7 @@ export async function generateStudy(options) {
   }
 }
 
-async function generateRemote({ materials, subject, focus, kind, count, config, report }) {
+async function generateRemote({ materials, subject, focus, kind, count, config, report, signal }) {
   const sources = materials.map(file => '### ' + file.name + '\n' + file.text)
   let text = sources.join('\n\n')
   // Per una selezione ampia elaboriamo ogni parte, senza scartare i file finali.
@@ -79,7 +79,7 @@ async function generateRemote({ materials, subject, focus, kind, count, config, 
     const notes = []
     for (const [index, part] of parts.entries()) {
       report('Analisi dei materiali · ' + (index + 1) + '/' + parts.length)
-      const result = await study('digest', { text: part, subject, focus }, config, report)
+      const result = await study('digest', { text: part, subject, focus }, config, report, signal)
       if (!result.text.startsWith('[NESSUN CONTENUTO PERTINENTE]')) notes.push(result.text)
     }
     text = notes.join('\n\n')
@@ -87,7 +87,7 @@ async function generateRemote({ materials, subject, focus, kind, count, config, 
       const condensed = []
       for (const part of splitText(text, 15000)) {
         report('Organizzazione degli appunti…')
-        const result = await study('digest', { text: part, subject, focus }, config, report)
+        const result = await study('digest', { text: part, subject, focus }, config, report, signal)
         if (!result.text.startsWith('[NESSUN CONTENUTO PERTINENTE]')) condensed.push(result.text)
       }
       const nextText = condensed.join('\n\n')
@@ -97,7 +97,7 @@ async function generateRemote({ materials, subject, focus, kind, count, config, 
   }
   if (!text.trim()) throw new Error('Nessun contenuto pertinente agli argomenti selezionati.')
   report('Generazione in corso…')
-  return study('generate', { text, subject, focus, kind, count }, config, report)
+  return study('generate', { text, subject, focus, kind, count }, config, report, signal)
 }
 
 export function downloadOriginal(material) {

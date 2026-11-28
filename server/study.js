@@ -122,8 +122,9 @@ export async function runStudy(body, env = process.env, fetcher = fetch) {
   const denied = classAccessError(config.data.accessCode, env)
   if (denied) return denied
   const data = request.data
+  let chosen
   try {
-    const chosen = selectedConfig(data, env)
+    chosen = selectedConfig(data, env)
     const timeout = data.action === 'classify' ? 18000 : env.NETLIFY ? 25000 : data.retryLength ? 52000 : 35000
     if (data.action === 'ocr' && !data.retryLength) {
       return [200, { text: await parsePage(data.image, chosen, fetcher, timeout) }]
@@ -139,7 +140,7 @@ export async function runStudy(body, env = process.env, fetcher = fetch) {
         new Set(result.questions.map(item => item.prompt.toLowerCase())).size === data.count))]
   } catch (error) {
     if (error instanceof StudyError && (error.status >= 500 || error.code)) {
-      console.warn('studio.upstream', { action: data.action, alternate: Boolean(data.retryLength), status: error.status, code: error.code, detail: error.message })
+      console.warn('studio.upstream', { action: data.action, provider: chosen?.provider, model: chosen?.model, alternate: Boolean(data.retryLength), status: error.status, code: error.code, detail: error.message })
     }
     return error instanceof StudyError ? [error.status, { error: error.message, ...(error.code && { code: error.code }) }] : [500, { error: 'Errore durante l’elaborazione.' }]
   }

@@ -8,7 +8,11 @@ export async function cloudRequest(action, payload = {}) {
     signal: AbortSignal.timeout(22000)
   }).catch(() => { throw new Error('Connessione alla libreria cloud interrotta.') })
   const result = await response.json().catch(() => null)
-  if (!response.ok || !result) throw new Error(result?.error || 'Libreria cloud non disponibile.')
+  if (!response.ok || !result) {
+    const failure = new Error(result?.error || 'Libreria cloud non disponibile.')
+    failure.status = response.status
+    throw failure
+  }
   return result
 }
 

@@ -134,7 +134,7 @@ function MaterialList({ files, subject, selection, onSelect, openFile, blocked }
   </section>
 }
 
-function GeneratorPanel({ files, scope, setScope, selection, focus, setFocus, count, setCount, generate, busy, blocked, error }) {
+function GeneratorPanel({ files, scope, setScope, selection, focus, setFocus, count, setCount, generate, busy, blocked, error, useLocal }) {
   const inScope = scope === 'all' ? files : files.filter(file => selection.has(file.id))
   const topicsByName = new Map()
   for (const file of inScope) {
@@ -170,7 +170,8 @@ function GeneratorPanel({ files, scope, setScope, selection, focus, setFocus, co
         {busy?.kind === kind ? <LoaderCircle className="spin" size={16}/> : <Sparkles size={16}/>} {busy?.kind === kind ? 'Generazione…' : 'Genera ' + (kind === 'summary' ? 'schema' : kind === 'slides' ? 'slide' : 'quiz')}
       </button>
     </div>)}</div>
-    {busy && <p className="notice" role="status"><LoaderCircle className="spin" size={18}/> {busy.message}</p>}
+    {busy && <p className="notice" role="status"><LoaderCircle className="spin" size={18}/> {busy.message}
+      {busy.canUseLocal && <button className="button small" onClick={useLocal}>Usa gli estratti subito</button>}</p>}
     {error && <p className="notice error" role="alert"><CircleAlert size={18}/> {error}</p>}
   </section>
 }
@@ -277,6 +278,7 @@ export default function App() {
   const resultRef = useRef(null)
   const uploadLock = useRef(false)
   const generationLock = useRef(false)
+  const generationRequest = useRef(null)
   const subject = subjectById[current]
   const shown = subject ? materials.filter(file => file.subject === current) : materials
 
@@ -331,7 +333,12 @@ export default function App() {
       try { sessionStorage.setItem('studiolab-class', code) } catch { /* current page can still use the code */ }
       setMaterials(sortMaterials(files))
       setAccessCode(code)
-    } catch (failure) { setEntryError(failure.message) }
+    } catch (failure) {
+      if (failure.status === 401) {
+        try { sessionStorage.removeItem('studiolab-class') } catch { /* storage unavailable */ }
+      }
+      setEntryError(failure.message)
+    }
     finally { entryLock.current = false; setEntering(false) }
   }
 
@@ -409,14 +416,26 @@ export default function App() {
     setStatus('')
     setBusy({ kind, message: 'Preparazione delle fonti…' })
     try {
-      const report = message => setBusy({ kind, message })
+      const sources = await hydrateMaterials(accessCode, inScope)
+      const controller = new AbortController()
+      generationRequest.current = controller
+      const report = message => setBusy({ kind, message,
+        canUseLocal: !controller.signal.aborted && message !== 'Preparazione dagli appunti sul dispositivo…' })
       const data = await generateStudy({
-        materials: await hydrateMaterials(accessCode, inScope), subject: current,
-        focus: chosen, kind, count, config: { accessCode }, report
+        materials: sources, subject: current,
+        focus: chosen, kind, count, config: { accessCode }, report, signal: controller.signal
       })
       setResult({ kind, data })
-    } catch (failure) { setGenerationError(failure.message || 'Impossibile generare il contenuto.') }
-    finally { setBusy(null); generationLock.current = false }
+    } catch (failure) {
+      if (failure.status === 401) {
+        leaveClass()
+        setEntryError('Inserisci di nuovo il codice classe per accedere ai materiali.')
+      } else setGenerationError(failure.message || 'Impossibile generare il contenuto.')
+    } finally {
+      generationRequest.current = null
+      setBusy(null)
+      generationLock.current = false
+    }
   }
 
   async function move(file, target) {
@@ -475,7 +494,7 @@ export default function App() {
         <MaterialList files={shown} subject={subject} selection={selection} onSelect={selectFiles} openFile={setDetail} blocked={working}/>
         {subject && shown.length > 0 && <GeneratorPanel key={current} files={shown} selection={selection} scope={scope}
           setScope={value => { setScope(value); setFocus([]) }} focus={focus} setFocus={setFocus} count={count} setCount={setCount}
-          generate={generate} busy={busy} blocked={working} error={generationError}/>}
+          generate={generate} busy={busy} blocked={working} error={generationError} useLocal={() => generationRequest.current?.abort()}/>}
         {result && subject && <Result result={result} subject={subject.name} anchor={resultRef} onClose={() => setResult(null)}/>}
       </main>
     </div>

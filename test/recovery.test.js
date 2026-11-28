@@ -35,8 +35,13 @@ test('il recupero del digest mantiene il filtro e non aggira il codice classe', 
   await assert.rejects(generateStudy(request), /Codice classe/)
 })
 
-test('un testo troppo breve non produce un quiz inventato', () => {
-  assert.throws(() => localStudy({ ...options, kind: 'quiz', count: 15 }), /15/)
+test('il quiz ridotto resta utilizzabile e indica quante domande ha trovato', () => {
+  const short = [{ name: 'breve.txt', title: 'Reti', text: 'Un router collega reti diverse.' }]
+  const result = localStudy({ ...options, materials: short, kind: 'quiz', count: 15 })
+  assert.ok(result.questions.length > 0 && result.questions.length < 15)
+  assert.match(result.localNotice, /15 richieste/)
+  assert.equal(new Set(result.questions.map(question => question.prompt)).size, result.questions.length)
+  assert.throws(() => localStudy({ ...options, materials: [{ ...short[0], text: 'Nota.' }], kind: 'quiz' }), /troppo breve/)
 })
 
 test('la scelta degli estratti interrompe l’attesa del modello', async t => {
@@ -54,4 +59,21 @@ test('la scelta degli estratti interrompe l’attesa del modello', async t => {
   assert.equal(calls, 1)
   assert.ok(data.localNotice)
   assert.match(data.sections[0].blocks[0].text, /router/)
+})
+
+test('due timeout lasciano una presentazione pulita e scaricabile come PowerPoint', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('Gateway Timeout', { status: 504 }))
+  const { buildSlideDeck } = await import('../src/export.js')
+  const { default: JSZip } = await import('jszip')
+  const materials = [{ name: 'poetica.png', title: '**La poetica del vero** La personalità e il pensiero di Manzoni si sviluppano a con-',
+    text: '**La poetica del vero**\nManzoni dedica particolare attenzione alla storia.\nLa letteratura deve parlare anche al popolo.' }]
+  const data = await generateStudy({ ...options, materials, kind: 'slides' })
+  assert.equal(data.title, 'La poetica del vero')
+  assert.ok(outputs.slides.parse(data))
+  const deck = await buildSlideDeck(data, 'Italiano')
+  const zip = await JSZip.loadAsync(await deck.write({ outputType: 'arraybuffer' }))
+  const slide = await zip.file('ppt/slides/slide1.xml').async('string')
+  assert.match(slide, /La poetica del vero/)
+  assert.match(slide, /DA RICORDARE/)
+  assert.doesNotMatch(slide, /\*\*/)
 })

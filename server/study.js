@@ -69,6 +69,7 @@ async function completion(messages, configuration, data, fetcher, timeout) {
   const payload = { model, messages, stream: false, temperature: 0.15, max_tokens: maxTokens[action] }
   if (provider === 'Cloudflare') {
     payload.reasoning_effort = 'low'
+    payload.options = { rejectIfBusy: true }
     if (action === 'classify' || action === 'generate') payload.response_format = { type: 'json_object' }
   }
   if (model === 'mistralai/mistral-large-4-1t-a52b') payload.reasoning_effort = 'none'
@@ -125,7 +126,9 @@ export async function runStudy(body, env = process.env, fetcher = fetch) {
   let chosen
   try {
     chosen = selectedConfig(data, env)
-    const timeout = data.action === 'classify' ? 18000 : env.NETLIFY ? 25000 : data.retryLength ? 52000 : 35000
+    const standardTimeout = data.action === 'classify' ? 18000 : env.NETLIFY ? 25000 : data.retryLength ? 52000 : 35000
+    const shortGeneration = data.action === 'generate' && data.kind !== 'summary'
+    const timeout = shortGeneration ? Math.min(standardTimeout, data.retryLength ? 18000 : 25000) : standardTimeout
     if (data.action === 'ocr' && !data.retryLength) {
       return [200, { text: await parsePage(data.image, chosen, fetcher, timeout) }]
     }

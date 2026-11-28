@@ -105,7 +105,7 @@ export async function exportPdf(result, subject) {
   doc.save(baseName(result.title) + '.pdf')
 }
 
-export async function exportSlides(result, subject) {
+export async function buildSlideDeck(result, subject) {
   const { default: PptxGenJS } = await import('pptxgenjs')
   const pptx = new PptxGenJS()
   pptx.layout = 'LAYOUT_WIDE'
@@ -132,7 +132,12 @@ export async function exportSlides(result, subject) {
     slide.addText(item.takeaway, { x: 1.05, y: 5.91, w: 11.06, h: .62, fontSize: 17, fit: 'shrink', margin: 0, color: '382B51' })
     slide.addText((index + 1) + ' / ' + result.slides.length, { x: 11.35, y: 6.91, w: 1.15, h: .28, color: '6542A9', fontSize: 11, align: 'right' })
   }
-  await pptx.writeFile({ fileName: baseName(result.title) + '.pptx' })
+  return pptx
+}
+
+export async function exportSlides(result, subject) {
+  const deck = await buildSlideDeck(result, subject)
+  await deck.writeFile({ fileName: baseName(result.title) + '.pptx' })
 }
 
 const ns = 'http://schemas.openxmlformats.org/'

@@ -22,7 +22,11 @@ function excerpts(materials, focus) {
       const terms = new Set(words(fold(line)))
       return filters.some(filter => filter.every(term => terms.has(term)))
     })
-    if (kept.length) groups.push({ title: sourceTitle(file), lines: kept })
+    if (kept.length) {
+      const title = sourceTitle(file)
+      const body = kept.filter(line => fold(line) !== fold(title))
+      groups.push({ title, lines: body.length ? body : kept })
+    }
   }
   if (!groups.length) throw new Error('Non ho trovato passaggi per gli argomenti selezionati. Prova a selezionare il file intero.')
   return groups
@@ -91,8 +95,9 @@ function makeQuiz(groups, count) {
       if (prompts.has(fold(gap))) continue
       const index = questions.length
       const alternatives = []
+      const lineTerms = new Set(words(fold(line)))
       for (const [key, word] of vocabulary) {
-        if (key !== fold(term)) alternatives.push(word)
+        if (key !== fold(term) && !lineTerms.has(key)) alternatives.push(word)
         if (alternatives.length === 3) break
       }
       const explanation = 'Nel materiale si legge: «' + line + '»'
@@ -138,6 +143,6 @@ export function localStudy({ materials, focus, kind, count }) {
         takeaway: shorten(chunk.at(-1), 160) })
     }
   }
-  if (slides.length === 1) slides.unshift({ title: shorten(title, 80), points: ['Fonte: ' + shorten(groups[0].title, 125)], takeaway: slides[0].points[0] })
+  if (slides.length === 1) slides.unshift({ title: shorten(title, 80), points: ['Fonte: ' + shorten(groups[0].title, 125)], takeaway: slides[0].takeaway })
   return { title, localNotice, slides }
 }

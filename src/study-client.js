@@ -3,7 +3,7 @@ async function requestStudy(action, payload, config) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ...payload, config }),
-    signal: AbortSignal.timeout(52000)
+    signal: AbortSignal.timeout(58000)
   }).catch(() => { throw Object.assign(new Error('Connessione al server interrotta. Riprova.'), { code: 'NETWORK_ERROR' }) })
   const data = await response.json().catch(() => null)
   if (!response.ok || !data) {
@@ -15,13 +15,19 @@ async function requestStudy(action, payload, config) {
   return data
 }
 
+export function serviceUnavailable(failure) {
+  return failure.code === 'NETWORK_ERROR' || failure.code === 'MODEL_UNAVAILABLE' ||
+    failure.status === 429 || failure.status >= 500
+}
+
 export async function study(action, payload, config, report) {
   try {
     return await requestStudy(action, payload, config)
   } catch (failure) {
     const retryOcr = action === 'ocr' && failure.code === 'OCR_LENGTH'
     const retryClassify = action === 'classify' && failure.code === 'CLASSIFY_LENGTH'
-    if (!retryOcr && !retryClassify && failure.code !== 'MODEL_UNAVAILABLE') throw failure
+    const gatewayFailure = !failure.code && [502, 503, 504].includes(failure.status)
+    if (!retryOcr && !retryClassify && failure.code !== 'MODEL_UNAVAILABLE' && !gatewayFailure) throw failure
     report?.(action === 'ocr' ? 'Nuova lettura della pagina con Nemotron Nano Omni…' : 'Secondo tentativo con GLM 5.3 Flash…')
     return requestStudy(action, { ...payload, retryLength: true }, config)
   }
@@ -52,7 +58,18 @@ export function classifyText(text) {
   }).join('\n[…]\n')
 }
 
-export async function generateStudy({ materials, subject, focus, kind, count, config, report }) {
+export async function generateStudy(options) {
+  try {
+    return await generateRemote(options)
+  } catch (failure) {
+    if (!serviceUnavailable(failure)) throw failure
+    options.report('Preparazione dagli appunti sul dispositivo…')
+    const { localStudy } = await import('./local-study.js')
+    return localStudy(options)
+  }
+}
+
+async function generateRemote({ materials, subject, focus, kind, count, config, report }) {
   const sources = materials.map(file => '### ' + file.name + '\n' + file.text)
   let text = sources.join('\n\n')
   // Per una selezione ampia elaboriamo ogni parte, senza scartare i file finali.
@@ -62,7 +79,7 @@ export async function generateStudy({ materials, subject, focus, kind, count, co
     const notes = []
     for (const [index, part] of parts.entries()) {
       report('Analisi dei materiali · ' + (index + 1) + '/' + parts.length)
-      const result = await study('digest', { text: part, subject, focus }, config)
+      const result = await study('digest', { text: part, subject, focus }, config, report)
       if (!result.text.startsWith('[NESSUN CONTENUTO PERTINENTE]')) notes.push(result.text)
     }
     text = notes.join('\n\n')
@@ -70,7 +87,7 @@ export async function generateStudy({ materials, subject, focus, kind, count, co
       const condensed = []
       for (const part of splitText(text, 15000)) {
         report('Organizzazione degli appunti…')
-        const result = await study('digest', { text: part, subject, focus }, config)
+        const result = await study('digest', { text: part, subject, focus }, config, report)
         if (!result.text.startsWith('[NESSUN CONTENUTO PERTINENTE]')) condensed.push(result.text)
       }
       const nextText = condensed.join('\n\n')
@@ -80,7 +97,7 @@ export async function generateStudy({ materials, subject, focus, kind, count, co
   }
   if (!text.trim()) throw new Error('Nessun contenuto pertinente agli argomenti selezionati.')
   report('Generazione in corso con NVIDIA…')
-  return study('generate', { text, subject, focus, kind, count }, config)
+  return study('generate', { text, subject, focus, kind, count }, config, report)
 }
 
 export function downloadOriginal(material) {

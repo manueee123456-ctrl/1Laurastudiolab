@@ -144,6 +144,7 @@ export function Result({ result, onClose, subject, anchor }) {
       </div>
     </div>
     {error && <p className="notice error" role="alert">{error}</p>}
+    {result.data.localNotice && <p className="notice" role="status">{result.data.localNotice}</p>}
     {result.kind === 'summary' && <Summary data={result.data} subject={subject}/>}
     {result.kind === 'slides' && <Slideshow data={result.data} subject={subject}/>}
     {result.kind === 'quiz' && <Quiz data={result.data}/>}

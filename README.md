@@ -24,6 +24,8 @@ Condividi ai compagni il link del sito e il codice classe. Conserva le credenzia
 - Carica foto, PDF, TXT, DOCX e PPTX (massimo 30 MiB). L’IA trascrive le immagini e classifica i materiali per materia.
 - Turso conserva testo, classificazione e file originali. Premi **Aggiorna** per vedere i cambiamenti effettuati dagli altri dispositivi.
 - Nella materia, seleziona materiali e argomenti. Il documento è impaginato come una pagina e si scarica in PDF o Word `.docx`. Le presentazioni si vedono come slide 16:9 e si scaricano in PowerPoint `.pptx`. I quiz si svolgono nel browser.
+- Se i servizi NVIDIA non rispondono, StudioLab può leggere le immagini sul dispositivo in italiano e inglese. Controlla la trascrizione, specialmente per la scrittura a mano.
+- Per la generazione, il recupero locale usa estratti dei materiali selezionati. I quiz locali chiedono di completare frasi delle fonti. Un avviso indica quando è stata usata questa modalità.
 - Il testo necessario all’elaborazione, e le foto per l’OCR, vengono inviati a NVIDIA.
 
 ## Avvio locale

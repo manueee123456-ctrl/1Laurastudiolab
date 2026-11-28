@@ -7,3 +7,4 @@ dist/
 .netlify/
 .DS_Store
 public/pdfjs/
+public/ocr/

@@ -1,5 +1,5 @@
 import { suggestSubject } from './subject-hints.js'
-import { classifyText, study } from './study-client.js'
+import { classifyText, serviceUnavailable, study } from './study-client.js'
 
 const maxFile = 30 * 1024 * 1024
 const maxOcrLength = 1700000
@@ -163,7 +163,21 @@ export async function importMaterial(file, config, report) {
   if (!file.size) throw new Error('Il file è vuoto.')
   if (file.size > maxFile) throw new Error('Il limite è di 30 MB per file.')
   const ext = extension(file.name)
-  const ocr = async image => (await study('ocr', { image }, config, report)).text
+  let localOcr = false
+  const ocr = async image => {
+    if (!localOcr) {
+      try {
+        const result = await study('ocr', { image }, config, report)
+        if (result.text?.trim()) return result.text
+      } catch (failure) {
+        if (!serviceUnavailable(failure) && failure.code !== 'OCR_LENGTH') throw failure
+      }
+    }
+    localOcr = true
+    report('Avvio della lettura sul dispositivo…')
+    const { recognizePage } = await import('./local-ocr.js')
+    return recognizePage(image, report)
+  }
   let result
   report('Lettura del file…')
   if (images.has(ext)) {

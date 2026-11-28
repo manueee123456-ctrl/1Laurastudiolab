@@ -20,8 +20,8 @@ export async function study(action, payload, config, report) {
   } catch (failure) {
     const retryOcr = action === 'ocr' && failure.code === 'OCR_LENGTH'
     const retryClassify = action === 'classify' && failure.code === 'CLASSIFY_LENGTH'
-    if (!retryOcr && !retryClassify) throw failure
-    report?.(retryOcr ? 'Trascrizione incompleta. Nuova lettura con Mistral…' : 'Completamento della classificazione…')
+    if (!retryOcr && !retryClassify && failure.code !== 'MODEL_UNAVAILABLE') throw failure
+    report?.(action === 'ocr' ? 'Nuova lettura della pagina con Nemotron Nano Omni…' : 'Secondo tentativo con GLM 5.3 Flash…')
     return requestStudy(action, { ...payload, retryLength: true }, config)
   }
 }

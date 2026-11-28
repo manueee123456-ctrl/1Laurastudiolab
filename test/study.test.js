@@ -35,11 +35,13 @@ test('usa la stessa chiave per Vision e richiede il codice classe', async () => 
   const image = 'data:image/jpeg;base64,AAAA'
   const result = await runStudy({ action: 'ocr', image, config: { ...config, visionKey: 'ignored' } }, env,
     async (url, args) => {
-      const body = JSON.parse(args.body)
-      assert.equal(body.model, defaults.visionModel)
-      assert.equal(body.messages[0].content[1].image_url.url, image)
+      assert.equal(url, 'https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-parse/parse')
+      assert.ok(args.body instanceof FormData)
+      const page = args.body.get('document')
+      assert.equal(page.type, 'image/jpeg')
+      assert.equal(Buffer.from(await page.arrayBuffer()).toString('base64'), 'AAAA')
       calls.push(args.headers.Authorization)
-      return provider('Appunti di fisica.')
+      return Response.json({ content: '<x_0.031><y_0.12>Appunti di fisica.<class_Text>', finish_reason: 'stop' })
     })
   assert.deepEqual(result, [200, { text: 'Appunti di fisica.' }])
   assert.deepEqual(calls, ['Bearer test-server-key'])
@@ -51,7 +53,7 @@ test('valida la classificazione, incluse le materie di confine per IRC', async (
   assert.equal(subjects.find(item => item.id === 'religione').name, 'Religione')
   const validResponse = await runStudy({ ...classify, config }, env, async () => provider('\x60\x60\x60json\n' + JSON.stringify({ ...sample, review: true }) + '\n\x60\x60\x60'))
   assert.equal(validResponse[1].review, true)
-  const invalid = await runStudy(classify, env, async () => provider(JSON.stringify({ ...sample, subject: 'altro' })))
+  const invalid = await runStudy({ ...classify, config }, env, async () => provider(JSON.stringify({ ...sample, subject: 'altro' })))
   assert.equal(invalid[0], 502)
 })
 
@@ -72,17 +74,16 @@ test('l’esempio produce output validi e rispetta il filtro', () => {
   assert.equal(demoOutput('summary', 5, ['Complessità']).sections[0].title, 'Complessità')
 })
 
-test('una trascrizione troncata non viene archiviata e il recupero usa Mistral con l’immagine completa', async () => {
+test('una trascrizione troncata non viene archiviata e il recupero usa Nano Omni con l’immagine completa', async () => {
   const image = 'data:image/jpeg;base64,AAAA'
   const request = { action: 'ocr', config, image }
-  const limited = async () => Response.json({ choices: [{ finish_reason: 'length', message: { content: 'Solo la prima riga' } }] })
+  const limited = async () => Response.json({ finish_reason: 'length', content: 'Solo la prima riga' })
   const [status, failure] = await runStudy(request, env, limited)
   assert.equal(status, 422)
   assert.equal(failure.code, 'OCR_LENGTH')
   const recovered = await runStudy({ ...request, retryLength: true }, env, async (_, options) => {
     const body = JSON.parse(options.body)
-    assert.equal(body.model, defaults.textModel)
-    assert.equal(body.reasoning_effort, 'none')
+    assert.equal(body.model, 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning')
     assert.equal(body.messages[0].content[1].image_url.url, image)
     return provider('Testo completo.')
   })
@@ -101,4 +102,23 @@ test('il recupero della classificazione usa più spazio e convalida il risultato
     else assert.deepEqual([status, data.code], [422, 'CLASSIFY_LENGTH'])
   }
   assert.ok(budgets[1] > budgets[0])
+})
+
+test('il client completa la classificazione con GLM se NVIDIA rifiuta Mistral', async t => {
+  const { study } = await import('../src/study-client.js')
+  const models = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/study')
+    const [status, result] = await runStudy(JSON.parse(options.body), env, async (_, request) => {
+      const payload = JSON.parse(request.body)
+      models.push(payload.model)
+      if (payload.model === defaults.textModel) return new Response(null, { status: 422 })
+      assert.equal(payload.model, 'z-ai/glm-5.3-flash')
+      assert.equal(payload.reasoning_effort, undefined)
+      return provider(JSON.stringify(sample))
+    })
+    return Response.json(result, { status })
+  })
+  assert.deepEqual(await study('classify', { name: classify.name, text: classify.text }, config), sample)
+  assert.deepEqual(models, [defaults.textModel, 'z-ai/glm-5.3-flash'])
 })

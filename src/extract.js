@@ -67,7 +67,7 @@ async function extractPdf(file, ocr, report) {
           pdfjs.OPS.paintImageXObjectRepeat, pdfjs.OPS.paintInlineImageXObjectGroup, pdfjs.OPS.paintImageMaskXObject
         ].includes(op))
         if (glyphs === 0 || hasImages) {
-          report('NVIDIA Vision · pagina ' + index + '/' + pdf.numPages)
+          report('Nemotron Parse · pagina ' + index + '/' + pdf.numPages)
           const { width, height } = page.getViewport({ scale: 1 })
           const viewport = page.getViewport({ scale: Math.min(3, 2000 / Math.max(width, height)) })
           const canvas = document.createElement('canvas')
@@ -149,7 +149,7 @@ async function extractOffice(file, ext, ocr, report) {
       .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
     if (paths.length > maxPages) throw new Error('Il documento contiene più di 100 immagini. Dividilo in più file.')
     for (const [index, path] of paths.entries()) {
-      report('NVIDIA Vision · immagine ' + (index + 1) + '/' + paths.length)
+      report('Nemotron Parse · immagine ' + (index + 1) + '/' + paths.length)
       const blob = new Blob([await zip.file(path).async('uint8array')], { type: imageMime(extension(path)) })
       const text = await ocrImage(blob, ocr)
       if (text) sections.push(text)
@@ -166,7 +166,7 @@ export async function importMaterial(file, config, report) {
   let result
   report('Lettura del file…')
   if (images.has(ext)) {
-    report('Lettura foto con NVIDIA Vision…')
+    report('Lettura foto con Nemotron Parse…')
     result = { text: await ocrImage(file, ocr) }
   } else if (ext === 'pdf') result = await extractPdf(file, ocr, report)
   else if (ext === 'docx' || ext === 'pptx') result = await extractOffice(file, ext, ocr, report)

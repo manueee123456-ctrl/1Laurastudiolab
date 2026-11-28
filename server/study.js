@@ -13,20 +13,44 @@ class StudyError extends Error {
 function selectedConfig(data, env) {
   const key = env.NVIDIA_API_KEY?.trim()
   if (!key) throw new StudyError(503, 'Il gestore deve impostare la chiave NVIDIA del sito.')
-  const vision = data.action === 'ocr' && !data.retryLength
-  const modelName = vision ? 'visionModel' : 'textModel'
-  const envModel = vision ? env.NVIDIA_VISION_MODEL : undefined
-  const model = envModel?.trim() || defaults[modelName]
-  if (!/^[\w.-]+(?:\/[\w.-]+)+$/.test(model)) throw new StudyError(400, 'ID del modello NVIDIA non valido.')
-  const format = vision ? env.NVIDIA_VISION_FORMAT || defaults.visionFormat : 'image_url'
-  return { key, model, format }
+  const vision = data.action === 'ocr'
+  const model = vision
+    ? (data.retryLength ? 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning' : defaults.visionModel)
+    : (data.retryLength ? 'z-ai/glm-5.3-flash' : defaults.textModel)
+  return { key, model }
 }
 
 function providerError(status, model) {
   if (status === 429) return new StudyError(429, 'Quota NVIDIA raggiunta. Riprova tra poco.')
-  if (status === 401 || status === 403) return new StudyError(502, 'NVIDIA ha rifiutato le credenziali o l’accesso al modello ' + model + '.')
-  if ([400, 404, 422].includes(status)) return new StudyError(502, 'NVIDIA ha rifiutato la richiesta per ' + model + '. Verifica che l’ID e il formato Vision siano supportati dal tuo account.')
-  return new StudyError(502, 'Il servizio NVIDIA non ha completato la richiesta. Riprova tra poco.')
+  if (status === 401) return new StudyError(502, 'NVIDIA non ha accettato la chiave del server (401).')
+  return new StudyError(502, 'NVIDIA ha risposto con HTTP ' + status + ' per ' + model + '.', 'MODEL_UNAVAILABLE')
+}
+
+async function parsePage(image, { key, model }, fetcher, timeout) {
+  const url = 'https://ai.api.nvidia.com/v1/retrieval/nvidia/nemotron-3.5-parse/parse'
+  const form = new FormData()
+  const bytes = Buffer.from(image.slice(image.indexOf(',') + 1), 'base64')
+  form.append('document', new Blob([bytes], { type: 'image/jpeg' }), 'pagina.jpg')
+  let response
+  try {
+    response = await fetcher(url, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
+      headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' }, body: form
+    })
+  } catch {
+    throw new StudyError(504, 'Nemotron Parse non ha risposto in tempo.', 'MODEL_UNAVAILABLE')
+  }
+  if (response.status !== 200) {
+    await response.body?.cancel().catch(() => {})
+    throw providerError(response.status, model)
+  }
+  const result = await response.json().catch(() => null)
+  if (result?.finish_reason === 'length') throw new StudyError(422, 'La trascrizione della pagina è incompleta.', 'OCR_LENGTH')
+  if (typeof result?.content !== 'string') throw new StudyError(502, 'Risposta di Nemotron Parse illeggibile.', 'MODEL_UNAVAILABLE')
+  // Preserve Markdown tables and the page reading order, removing only layout markers.
+  const text = result.content.replace(/<(?:[xy]_\d+(?:\.\d+)?|class_[A-Za-z][\w -]*)>/g, '').trim()
+  if (!text) throw new StudyError(422, 'Il parser non ha riconosciuto testo.', 'MODEL_UNAVAILABLE')
+  return text
 }
 
 async function completion(messages, configuration, data, fetcher, timeout) {
@@ -36,7 +60,6 @@ async function completion(messages, configuration, data, fetcher, timeout) {
   const payload = { model, messages, stream: false, temperature: 0.15, max_tokens: maxTokens[action] }
   if (model === 'mistralai/mistral-large-4-1t-a52b') payload.reasoning_effort = 'none'
   if (model === 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning') payload.reasoning_budget = 256
-  if (['nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia/nemotron-3-super-120b-a12b'].includes(model)) payload.chat_template_kwargs = { enable_thinking: false }
   const signal = AbortSignal.timeout(timeout)
   let response
   try {
@@ -46,14 +69,14 @@ async function completion(messages, configuration, data, fetcher, timeout) {
       body: JSON.stringify(payload)
     })
   } catch {
-    throw new StudyError(504, 'NVIDIA non ha risposto in tempo o non è raggiungibile. Riprova.')
+    throw new StudyError(504, 'NVIDIA non ha risposto in tempo o non è raggiungibile. Riprova.', 'MODEL_UNAVAILABLE')
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
     throw providerError(response.status, model)
   }
   let result
-  try { result = await response.json() } catch { throw new StudyError(502, 'Risposta NVIDIA illeggibile.') }
+  try { result = await response.json() } catch { throw new StudyError(502, 'Risposta NVIDIA illeggibile.', 'MODEL_UNAVAILABLE') }
   const choice = result.choices?.[0]
   if (choice?.finish_reason === 'length') {
     if (action === 'ocr') throw new StudyError(422, 'Trascrizione incompleta. Dividi l’immagine in due parti e riprova.', 'OCR_LENGTH')
@@ -61,7 +84,7 @@ async function completion(messages, configuration, data, fetcher, timeout) {
     throw new StudyError(422, 'Il modello ha raggiunto il limite di risposta. Seleziona meno materiale e riprova.')
   }
   const answer = choice?.message?.content?.trim?.()
-  if (!answer) throw new StudyError(502, 'Il modello non ha restituito contenuti.')
+  if (!answer) throw new StudyError(502, 'Il modello non ha restituito contenuti.', 'MODEL_UNAVAILABLE')
   return answer
 }
 
@@ -75,7 +98,7 @@ function decode(answer, schema, predicate = () => true) {
   } catch {
     // Keep provider output out of responses and logs.
   }
-  throw new StudyError(502, 'Il modello ha prodotto un formato incompleto. Riprova o scegli un modello testuale diverso.')
+  throw new StudyError(502, 'Il modello ha prodotto un formato incompleto.', 'MODEL_UNAVAILABLE')
 }
 
 export async function runStudy(body, env = process.env, fetcher = fetch) {
@@ -87,8 +110,12 @@ export async function runStudy(body, env = process.env, fetcher = fetch) {
   const data = request.data
   try {
     const chosen = selectedConfig(data, env)
+    const timeout = env.NETLIFY ? 25000 : 45000
+    if (data.action === 'ocr' && !data.retryLength) {
+      return [200, { text: await parsePage(data.image, chosen, fetcher, timeout) }]
+    }
     const answer = await completion(
-      data.action === 'ocr' ? ocrMessages(data.image, chosen.format) : messagesFor(data), chosen, data, fetcher, env.NETLIFY ? 25000 : 45000
+      data.action === 'ocr' ? ocrMessages(data.image, 'image_url') : messagesFor(data), chosen, data, fetcher, timeout
     )
     if (data.action === 'ocr') return [200, { text: /^(\[NESSUN TESTO\]|\[illeggibile\])[.!]?$/i.test(answer) ? '' : answer }]
     if (data.action === 'digest') return [200, { text: answer }]

@@ -9,9 +9,9 @@ export const credentials = z.object({ accessCode }).default({})
 export const input = z.discriminatedUnion('action', [
   z.object({ action: z.literal('ocr'), retryLength: z.boolean().optional(), image: z.string().max(1750000).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/) }),
   z.object({ action: z.literal('classify'), retryLength: z.boolean().optional(), name: word(300), text: word(22000) }),
-  z.object({ action: z.literal('digest'), subject: subjectId, focus: z.array(word(110)).max(30), text: word(22000) }),
+  z.object({ action: z.literal('digest'), retryLength: z.boolean().optional(), subject: subjectId, focus: z.array(word(110)).max(30), text: word(22000) }),
   z.object({
-    action: z.literal('generate'), subject: subjectId, focus: z.array(word(110)).max(30),
+    action: z.literal('generate'), retryLength: z.boolean().optional(), subject: subjectId, focus: z.array(word(110)).max(30),
     text: word(64000), kind: z.enum(['summary', 'slides', 'quiz']), count: z.union([z.literal(5), z.literal(10), z.literal(15)])
   })
 ])

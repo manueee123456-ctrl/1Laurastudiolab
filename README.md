@@ -14,9 +14,8 @@ In **Settings → Environment Variables**, imposta queste variabili per **Produc
 | `NVIDIA_API_KEY` | Una sola chiave NVIDIA usata dal server per tutte le richieste. |
 | `TURSO_DATABASE_URL` | URL del database Turso, già indicato in `.env.example`. |
 | `TURSO_AUTH_TOKEN` | Token Turso con permessi di scrittura. |
-| `NVIDIA_VISION_MODEL` | Facoltativo. Il predefinito per le immagini è `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`. |
 
-I testi sono elaborati con Mistral Large 4. Le tabelle vengono create automaticamente al primo accesso con il codice corretto. La libreria condivisa usa uno spazio separato dalle librerie personali della versione precedente. I vecchi materiali personali non vengono pubblicati automaticamente. Puoi ricaricare nella libreria condivisa gli originali che desideri mettere a disposizione della classe.
+Nemotron 3.5 Parse estrae il testo dalle pagine via multipart. Nemotron Nano Omni gestisce il secondo tentativo di lettura. Mistral Large 4 prepara i contenuti e GLM 5.3 Flash subentra se il primo modello rifiuta una richiesta o restituisce un formato inutilizzabile. Le tabelle vengono create automaticamente al primo accesso con il codice corretto. La libreria condivisa usa uno spazio separato dalle librerie personali della versione precedente. I vecchi materiali personali non vengono pubblicati automaticamente. Puoi ricaricare nella libreria condivisa gli originali che desideri mettere a disposizione della classe.
 
 Condividi ai compagni il link del sito e il codice classe. Conserva le credenziali NVIDIA e Turso solo nelle variabili d’ambiente. Su Netlify è possibile usare le funzioni dichiarate in `netlify.toml` e configurare le variabili con lo scope Functions.
 

@@ -16,7 +16,7 @@ export const subjects = [
 
 export const subjectById = Object.fromEntries(subjects.map(subject => [subject.id, subject]))
 export const defaults = {
-  visionModel: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  visionModel: 'nvidia/nemotron-3.5-parse',
   textModel: 'mistralai/mistral-large-4-1t-a52b',
   visionFormat: 'image_url'
 }

@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { generateStudy } from '../src/study-client.js'
 import { outputs } from '../server/schemas.js'
-import { localStudy } from '../src/local-study.js'
+import { runStudy } from '../server/study.js'
+import { demoOutput } from '../src/demo.js'
 
 const materials = [{ name: 'appunti.txt', title: 'Reti', text: [
   'Il router inoltra pacchetti fra reti differenti.',
@@ -13,14 +14,14 @@ const materials = [{ name: 'appunti.txt', title: 'Reti', text: [
 ].join('\n') }]
 const options = { materials, count: 5, focus: [], subject: 'informatica', config: {}, report() {} }
 
-test('dopo due errori gateway crea risultati esportabili e quiz dalle fonti', async t => {
+test('con due errori l’app conserva gli estratti solo per lo schema', async t => {
   let calls = 0
   t.mock.method(globalThis, 'fetch', async () => new Response('Gateway', { status: ++calls % 2 ? 502 : 504 }))
-  for (const kind of ['summary', 'slides', 'quiz']) {
-    const result = await generateStudy({ ...options, kind })
-    assert.ok(result.localNotice)
-    assert.ok(outputs[kind].parse(result))
-    if (kind === 'quiz') assert.equal(result.questions.length, 5)
+  const result = await generateStudy({ ...options, kind: 'summary' })
+  assert.ok(result.localNotice)
+  assert.ok(outputs.summary.parse(result))
+  for (const kind of ['slides', 'quiz']) {
+    await assert.rejects(generateStudy({ ...options, kind }), /Generazione IA non riuscita/)
   }
   assert.equal(calls, 6)
 })
@@ -33,15 +34,6 @@ test('il recupero del digest mantiene il filtro e non aggira il codice classe', 
   assert.match(result.sections[0].blocks[0].text, /router/)
   mock.mock.mockImplementation(async () => Response.json({ error: 'Codice classe errato' }, { status: 401 }))
   await assert.rejects(generateStudy(request), /Codice classe/)
-})
-
-test('il quiz ridotto resta utilizzabile e indica quante domande ha trovato', () => {
-  const short = [{ name: 'breve.txt', title: 'Reti', text: 'Un router collega reti diverse.' }]
-  const result = localStudy({ ...options, materials: short, kind: 'quiz', count: 15 })
-  assert.ok(result.questions.length > 0 && result.questions.length < 15)
-  assert.match(result.localNotice, /15 richieste/)
-  assert.equal(new Set(result.questions.map(question => question.prompt)).size, result.questions.length)
-  assert.throws(() => localStudy({ ...options, materials: [{ ...short[0], text: 'Nota.' }], kind: 'quiz' }), /troppo breve/)
 })
 
 test('la scelta degli estratti interrompe l’attesa del modello', async t => {
@@ -61,19 +53,40 @@ test('la scelta degli estratti interrompe l’attesa del modello', async t => {
   assert.match(data.sections[0].blocks[0].text, /router/)
 })
 
-test('due timeout lasciano una presentazione pulita e scaricabile come PowerPoint', async t => {
-  t.mock.method(globalThis, 'fetch', async () => new Response('Gateway Timeout', { status: 504 }))
+
+test('dopo un timeout Cloudflare genera slide e quiz con NVIDIA, incluso un vero PPTX', async t => {
+  const config = { accessCode: 'classe-prova' }
+  const env = { CLASS_ACCESS_CODE: config.accessCode, NVIDIA_API_KEY: 'test-nvidia',
+    CLOUDFLARE_ACCOUNT_ID: '0123456789abcdef0123456789abcdef', CLOUDFLARE_API_TOKEN: 'test-cloudflare' }
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+    const request = JSON.parse(body)
+    const [status, result] = await runStudy(request, env, async (url, providerRequest) => {
+      const payload = JSON.parse(providerRequest.body)
+      const host = new URL(url).hostname
+      calls.push([request.action, request.kind, host])
+      if (host === 'api.cloudflare.com') throw new DOMException('timeout', 'TimeoutError')
+      assert.equal(host, 'integrate.api.nvidia.com')
+      assert.equal(payload.model, 'nvidia/nemotron-3.5-lightning-30b-a3b')
+      assert.deepEqual(payload.chat_template_kwargs, { enable_thinking: false })
+      const data = demoOutput(request.kind, request.count, [])
+      return Response.json({ choices: [{ message: { content: JSON.stringify(data) }, finish_reason: 'stop' }] })
+    })
+    return Response.json(result, { status })
+  })
+  const slides = await generateStudy({ ...options, config, kind: 'slides', focus: ['Router'] })
+  const quiz = await generateStudy({ ...options, config, kind: 'quiz', count: 15 })
+  for (const kind of ['slides', 'quiz']) {
+    const entries = calls.filter(item => item[1] === kind)
+    assert.deepEqual(entries, [['generate', kind, 'api.cloudflare.com'], ['generate', kind, 'integrate.api.nvidia.com']])
+  }
+  assert.equal(quiz.questions.length, 15)
+  assert.equal(quiz.localNotice, undefined)
+  assert.equal(slides.localNotice, undefined)
   const { buildSlideDeck } = await import('../src/export.js')
   const { default: JSZip } = await import('jszip')
-  const materials = [{ name: 'poetica.png', title: '**La poetica del vero** La personalità e il pensiero di Manzoni si sviluppano a con-',
-    text: '**La poetica del vero**\nManzoni dedica particolare attenzione alla storia.\nLa letteratura deve parlare anche al popolo.' }]
-  const data = await generateStudy({ ...options, materials, kind: 'slides' })
-  assert.equal(data.title, 'La poetica del vero')
-  assert.ok(outputs.slides.parse(data))
-  const deck = await buildSlideDeck(data, 'Italiano')
+  const deck = await buildSlideDeck(slides, 'Informatica')
   const zip = await JSZip.loadAsync(await deck.write({ outputType: 'arraybuffer' }))
   const slide = await zip.file('ppt/slides/slide1.xml').async('string')
-  assert.match(slide, /La poetica del vero/)
   assert.match(slide, /DA RICORDARE/)
-  assert.doesNotMatch(slide, /\*\*/)
 })

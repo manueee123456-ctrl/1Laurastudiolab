@@ -27,7 +27,8 @@ export async function study(action, payload, config, report, signal) {
     const retryOcr = action === 'ocr' && failure.code === 'OCR_LENGTH'
     const retryClassify = action === 'classify' && failure.code === 'CLASSIFY_LENGTH'
     const gatewayFailure = !failure.code && [502, 503, 504].includes(failure.status)
-    if (!retryOcr && !retryClassify && failure.code !== 'MODEL_UNAVAILABLE' && !gatewayFailure) throw failure
+    const networkFailure = failure.code === 'NETWORK_ERROR' && action !== 'ocr' && !signal?.aborted
+    if (!retryOcr && !retryClassify && failure.code !== 'MODEL_UNAVAILABLE' && !gatewayFailure && !networkFailure) throw failure
     report?.(action === 'ocr' ? 'Nuova lettura della pagina con Nemotron Nano Omni…' : 'Nuovo tentativo con un altro modello…')
     return requestStudy(action, { ...payload, retryLength: true }, config, signal)
   }
@@ -63,6 +64,9 @@ export async function generateStudy(options) {
     return await generateRemote(options)
   } catch (failure) {
     if (!serviceUnavailable(failure)) throw failure
+    if (options.kind !== 'summary') {
+      throw new Error('Generazione IA non riuscita. ' + failure.message)
+    }
     options.report('Preparazione dagli appunti sul dispositivo…')
     const { localStudy } = await import('./local-study.js')
     return localStudy(options)
@@ -74,7 +78,8 @@ async function generateRemote({ materials, subject, focus, kind, count, config, 
   let text = sources.join('\n\n')
   // Per una selezione ampia elaboriamo ogni parte, senza scartare i file finali.
   // Usiamo lo stesso passaggio anche per filtrare i singoli argomenti.
-  if (focus.length || text.length > 22000) {
+  const needsDigest = kind === 'summary' ? focus.length || text.length > 22000 : text.length > 62000
+  if (needsDigest) {
     const parts = splitText(text, 12000)
     const notes = []
     for (const [index, part] of parts.entries()) {

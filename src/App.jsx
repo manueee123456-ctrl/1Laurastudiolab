@@ -420,7 +420,7 @@ export default function App() {
       const controller = new AbortController()
       generationRequest.current = controller
       const report = message => setBusy({ kind, message,
-        canUseLocal: !controller.signal.aborted && message !== 'Preparazione dagli appunti sul dispositivo…' })
+        canUseLocal: kind === 'summary' && !controller.signal.aborted && message !== 'Preparazione dagli appunti sul dispositivo…' })
       const data = await generateStudy({
         materials: sources, subject: current,
         focus: chosen, kind, count, config: { accessCode }, report, signal: controller.signal

@@ -5,6 +5,7 @@ import { messagesFor, ocrMessages } from './prompts.js'
 
 export const MAX_BODY = 1850000
 const endpoint = 'https://integrate.api.nvidia.com/v1/chat/completions'
+const nemotron = 'nvidia/nemotron-3.5-lightning-30b-a3b'
 
 class StudyError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code }
@@ -13,7 +14,8 @@ class StudyError extends Error {
 function selectedConfig(data, env) {
   const account = env.CLOUDFLARE_ACCOUNT_ID?.trim()
   const token = env.CLOUDFLARE_API_TOKEN?.trim()
-  if (data.action !== 'ocr' && !data.retryLength && token && /^[a-f0-9]{32}$/i.test(account || '')) {
+  const cloudflareReady = token && /^[a-f0-9]{32}$/i.test(account || '')
+  if (data.action !== 'ocr' && !data.retryLength && cloudflareReady) {
     return {
       key: token, model: '@cf/qwen/qwen3.8-27b', provider: 'Cloudflare',
       url: 'https://api.cloudflare.com/client/v4/accounts/' + account + '/ai/v1/chat/completions'
@@ -22,9 +24,11 @@ function selectedConfig(data, env) {
   const key = env.NVIDIA_API_KEY?.trim()
   if (!key) throw new StudyError(503, 'Il gestore deve impostare la chiave NVIDIA del sito.')
   const vision = data.action === 'ocr'
+  const presentationOrQuiz = data.action === 'generate' && data.kind !== 'summary'
+  const useNemotron = presentationOrQuiz && (!data.retryLength || cloudflareReady)
   const model = vision
     ? (data.retryLength ? 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning' : defaults.visionModel)
-    : (data.retryLength ? 'z-ai/glm-5.3-flash' : defaults.textModel)
+    : (useNemotron ? nemotron : data.retryLength ? 'z-ai/glm-5.3-flash' : defaults.textModel)
   return { key, model, provider: 'NVIDIA', url: endpoint }
 }
 
@@ -72,6 +76,7 @@ async function completion(messages, configuration, data, fetcher, timeout) {
     payload.options = { rejectIfBusy: true }
     if (action === 'classify' || action === 'generate') payload.response_format = { type: 'json_object' }
   }
+  if (model === nemotron) payload.chat_template_kwargs = { enable_thinking: false }
   if (model === 'mistralai/mistral-large-4-1t-a52b') payload.reasoning_effort = 'none'
   if (model === 'z-ai/glm-5.3-flash') payload.reasoning_effort = 'low'
   if (model === 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning') payload.reasoning_budget = 256
@@ -128,7 +133,7 @@ export async function runStudy(body, env = process.env, fetcher = fetch) {
     chosen = selectedConfig(data, env)
     const standardTimeout = data.action === 'classify' ? 18000 : env.NETLIFY ? 25000 : data.retryLength ? 52000 : 35000
     const shortGeneration = data.action === 'generate' && data.kind !== 'summary'
-    const timeout = shortGeneration ? Math.min(standardTimeout, data.retryLength ? 18000 : 25000) : standardTimeout
+    const timeout = shortGeneration && !env.NETLIFY ? (chosen.provider === 'NVIDIA' ? 49000 : 25000) : standardTimeout
     if (data.action === 'ocr' && !data.retryLength) {
       return [200, { text: await parsePage(data.image, chosen, fetcher, timeout) }]
     }

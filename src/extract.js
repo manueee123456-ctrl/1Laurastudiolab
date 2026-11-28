@@ -162,7 +162,7 @@ export async function importMaterial(file, config, report) {
   if (!file.size) throw new Error('Il file è vuoto.')
   if (file.size > maxFile) throw new Error('Il limite è di 30 MB per file.')
   const ext = extension(file.name)
-  const ocr = async image => (await study('ocr', { image }, config)).text
+  const ocr = async image => (await study('ocr', { image }, config, report)).text
   let result
   report('Lettura del file…')
   if (images.has(ext)) {
@@ -180,6 +180,6 @@ export async function importMaterial(file, config, report) {
   if (!text) throw new Error('Nessun testo riconosciuto. Prova con una foto più nitida.')
   if (text.length > maxText) throw new Error('Il testo estratto supera 500.000 caratteri. Dividi il documento.')
   report('Rilevamento della materia con NVIDIA…')
-  const classified = await study('classify', { name: file.name.slice(0, 300), text: classifyText(text) }, config)
+  const classified = await study('classify', { name: file.name.slice(0, 300), text: classifyText(text) }, config, report)
   return { ...classified, id: crypto.randomUUID(), name: file.name, source: file, text, warning: result.warning, date: Date.now(), ext }
 }

@@ -1,4 +1,4 @@
-export async function study(action, payload, config) {
+async function requestStudy(action, payload, config) {
   const response = await fetch('/api/study', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -6,8 +6,24 @@ export async function study(action, payload, config) {
     signal: AbortSignal.timeout(52000)
   }).catch(() => { throw new Error('Connessione al server interrotta. Riprova.') })
   const data = await response.json().catch(() => null)
-  if (!response.ok || !data) throw new Error(data?.error || 'Il servizio IA non è disponibile. Controlla il deploy e riprova.')
+  if (!response.ok || !data) {
+    const failure = new Error(data?.error || 'Il servizio IA non è disponibile. Controlla il deploy e riprova.')
+    failure.code = data?.code
+    throw failure
+  }
   return data
+}
+
+export async function study(action, payload, config, report) {
+  try {
+    return await requestStudy(action, payload, config)
+  } catch (failure) {
+    const retryOcr = action === 'ocr' && failure.code === 'OCR_LENGTH'
+    const retryClassify = action === 'classify' && failure.code === 'CLASSIFY_LENGTH'
+    if (!retryOcr && !retryClassify) throw failure
+    report?.(retryOcr ? 'Trascrizione incompleta. Nuova lettura con Mistral…' : 'Completamento della classificazione…')
+    return requestStudy(action, { ...payload, retryLength: true }, config)
+  }
 }
 
 function splitText(text, size) {

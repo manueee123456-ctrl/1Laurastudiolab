@@ -7,18 +7,18 @@ export const MAX_BODY = 1850000
 const endpoint = 'https://integrate.api.nvidia.com/v1/chat/completions'
 
 class StudyError extends Error {
-  constructor(status, message) { super(message); this.status = status }
+  constructor(status, message, code) { super(message); this.status = status; this.code = code }
 }
 
-function selectedConfig(action, env) {
+function selectedConfig(data, env) {
   const key = env.NVIDIA_API_KEY?.trim()
   if (!key) throw new StudyError(503, 'Il gestore deve impostare la chiave NVIDIA del sito.')
-  const vision = action === 'ocr'
+  const vision = data.action === 'ocr' && !data.retryLength
   const modelName = vision ? 'visionModel' : 'textModel'
   const envModel = vision ? env.NVIDIA_VISION_MODEL : undefined
   const model = envModel?.trim() || defaults[modelName]
   if (!/^[\w.-]+(?:\/[\w.-]+)+$/.test(model)) throw new StudyError(400, 'ID del modello NVIDIA non valido.')
-  const format = env.NVIDIA_VISION_FORMAT || defaults.visionFormat
+  const format = vision ? env.NVIDIA_VISION_FORMAT || defaults.visionFormat : 'image_url'
   return { key, model, format }
 }
 
@@ -29,10 +29,12 @@ function providerError(status, model) {
   return new StudyError(502, 'Il servizio NVIDIA non ha completato la richiesta. Riprova tra poco.')
 }
 
-async function completion(messages, configuration, action, fetcher, timeout) {
+async function completion(messages, configuration, data, fetcher, timeout) {
   const { key, model } = configuration
-  const maxTokens = { ocr: 4600, classify: 650, digest: 1000, generate: 7600 }
+  const { action, retryLength } = data
+  const maxTokens = { ocr: retryLength ? 16384 : 8192, classify: retryLength ? 4096 : 1536, digest: 1000, generate: 7600 }
   const payload = { model, messages, stream: false, temperature: 0.15, max_tokens: maxTokens[action] }
+  if (model === 'mistralai/mistral-large-4-1t-a52b') payload.reasoning_effort = 'none'
   if (model === 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning') payload.reasoning_budget = 256
   if (['nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia/nemotron-3-super-120b-a12b'].includes(model)) payload.chat_template_kwargs = { enable_thinking: false }
   const signal = AbortSignal.timeout(timeout)
@@ -53,7 +55,11 @@ async function completion(messages, configuration, action, fetcher, timeout) {
   let result
   try { result = await response.json() } catch { throw new StudyError(502, 'Risposta NVIDIA illeggibile.') }
   const choice = result.choices?.[0]
-  if (choice?.finish_reason === 'length') throw new StudyError(502, 'Il modello ha interrotto la risposta. Prova con meno contenuti o un modello diverso.')
+  if (choice?.finish_reason === 'length') {
+    if (action === 'ocr') throw new StudyError(422, 'Trascrizione incompleta. Dividi l’immagine in due parti e riprova.', 'OCR_LENGTH')
+    if (action === 'classify') throw new StudyError(422, 'Il modello non ha completato la classificazione del materiale.', 'CLASSIFY_LENGTH')
+    throw new StudyError(422, 'Il modello ha raggiunto il limite di risposta. Seleziona meno materiale e riprova.')
+  }
   const answer = choice?.message?.content?.trim?.()
   if (!answer) throw new StudyError(502, 'Il modello non ha restituito contenuti.')
   return answer
@@ -80,9 +86,9 @@ export async function runStudy(body, env = process.env, fetcher = fetch) {
   if (denied) return denied
   const data = request.data
   try {
-    const chosen = selectedConfig(data.action, env)
+    const chosen = selectedConfig(data, env)
     const answer = await completion(
-      data.action === 'ocr' ? ocrMessages(data.image, chosen.format) : messagesFor(data), chosen, data.action, fetcher, env.NETLIFY ? 25000 : 45000
+      data.action === 'ocr' ? ocrMessages(data.image, chosen.format) : messagesFor(data), chosen, data, fetcher, env.NETLIFY ? 25000 : 45000
     )
     if (data.action === 'ocr') return [200, { text: /^(\[NESSUN TESTO\]|\[illeggibile\])[.!]?$/i.test(answer) ? '' : answer }]
     if (data.action === 'digest') return [200, { text: answer }]
@@ -91,7 +97,7 @@ export async function runStudy(body, env = process.env, fetcher = fetch) {
       (result.questions.length === data.count && new Set(result.questions.map(item => item.type)).size === 2 &&
         new Set(result.questions.map(item => item.prompt.toLowerCase())).size === data.count))]
   } catch (error) {
-    return error instanceof StudyError ? [error.status, { error: error.message }] : [500, { error: 'Errore durante l’elaborazione.' }]
+    return error instanceof StudyError ? [error.status, { error: error.message, ...(error.code && { code: error.code }) }] : [500, { error: 'Errore durante l’elaborazione.' }]
   }
 }
 

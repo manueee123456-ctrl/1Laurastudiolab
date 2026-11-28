@@ -71,3 +71,34 @@ test('l’esempio produce output validi e rispetta il filtro', () => {
   assert.equal(quiz.questions.length, 15)
   assert.equal(demoOutput('summary', 5, ['Complessità']).sections[0].title, 'Complessità')
 })
+
+test('una trascrizione troncata non viene archiviata e il recupero usa Mistral con l’immagine completa', async () => {
+  const image = 'data:image/jpeg;base64,AAAA'
+  const request = { action: 'ocr', config, image }
+  const limited = async () => Response.json({ choices: [{ finish_reason: 'length', message: { content: 'Solo la prima riga' } }] })
+  const [status, failure] = await runStudy(request, env, limited)
+  assert.equal(status, 422)
+  assert.equal(failure.code, 'OCR_LENGTH')
+  const recovered = await runStudy({ ...request, retryLength: true }, env, async (_, options) => {
+    const body = JSON.parse(options.body)
+    assert.equal(body.model, defaults.textModel)
+    assert.equal(body.reasoning_effort, 'none')
+    assert.equal(body.messages[0].content[1].image_url.url, image)
+    return provider('Testo completo.')
+  })
+  assert.deepEqual(recovered, [200, { text: 'Testo completo.' }])
+})
+
+test('il recupero della classificazione usa più spazio e convalida il risultato', async () => {
+  const budgets = []
+  for (const retryLength of [false, true]) {
+    const [status, data] = await runStudy({ ...classify, config, retryLength }, env, async (_, options) => {
+      budgets.push(JSON.parse(options.body).max_tokens)
+      return retryLength ? provider(JSON.stringify(sample)) :
+        Response.json({ choices: [{ finish_reason: 'length', message: { content: '{' } }] })
+    })
+    if (retryLength) assert.deepEqual([status, data], [200, sample])
+    else assert.deepEqual([status, data.code], [422, 'CLASSIFY_LENGTH'])
+  }
+  assert.ok(budgets[1] > budgets[0])
+})

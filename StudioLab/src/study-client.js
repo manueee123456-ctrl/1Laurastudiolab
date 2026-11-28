@@ -1,0 +1,85 @@
+import { del, entries, set } from 'idb-keyval'
+
+const prefix = 'studiolab:material:'
+export const getMaterials = async () => (await entries()).filter(([key]) => String(key).startsWith(prefix)).map(([, value]) => value)
+export const saveMaterial = material => set(prefix + material.id, material)
+export const deleteMaterial = id => del(prefix + id)
+
+export async function study(action, payload, config) {
+  const response = await fetch('/api/study', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, ...payload, config }),
+    signal: AbortSignal.timeout(32000)
+  }).catch(() => { throw new Error('Connessione al server interrotta. Riprova.') })
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data) throw new Error(data?.error || 'Il servizio IA non è disponibile. Controlla il deploy e riprova.')
+  return data
+}
+
+function splitText(text, size) {
+  const parts = []
+  let start = 0
+  while (start < text.length) {
+    let end = Math.min(start + size, text.length)
+    if (end < text.length) {
+      const lineBreak = text.lastIndexOf('\n', end)
+      if (lineBreak > start + size * .65) end = lineBreak + 1
+      if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--
+    }
+    parts.push(text.slice(start, end))
+    start = end
+  }
+  return parts
+}
+
+// Campiona l'intero documento per la materia; il testo integrale resta in archivio.
+export function classifyText(text) {
+  if (text.length <= 20000) return text
+  return [0, .25, .5, .75, 1].map(value => {
+    const start = Math.round((text.length - 3900) * value)
+    return text.slice(start, start + 3900)
+  }).join('\n[…]\n')
+}
+
+export async function generateStudy({ materials, subject, focus, kind, count, config, report }) {
+  const sources = materials.map(file => '### ' + file.name + '\n' + file.text)
+  let text = sources.join('\n\n')
+  // Per una selezione ampia elaboriamo ogni parte, senza scartare i file finali.
+  // Usiamo lo stesso passaggio anche per filtrare i singoli argomenti.
+  if (focus.length || text.length > 22000) {
+    const parts = splitText(text, 12000)
+    const notes = []
+    for (const [index, part] of parts.entries()) {
+      report('Analisi dei materiali · ' + (index + 1) + '/' + parts.length)
+      const result = await study('digest', { text: part, subject, focus }, config)
+      if (!result.text.startsWith('[NESSUN CONTENUTO PERTINENTE]')) notes.push(result.text)
+    }
+    text = notes.join('\n\n')
+    while (text.length > 62000) {
+      const condensed = []
+      for (const part of splitText(text, 15000)) {
+        report('Organizzazione degli appunti…')
+        const result = await study('digest', { text: part, subject, focus }, config)
+        if (!result.text.startsWith('[NESSUN CONTENUTO PERTINENTE]')) condensed.push(result.text)
+      }
+      const nextText = condensed.join('\n\n')
+      if (nextText.length >= text.length) throw new Error('Seleziona un perimetro più piccolo per generare il contenuto.')
+      text = nextText
+    }
+  }
+  if (!text.trim()) throw new Error('Nessun contenuto pertinente agli argomenti selezionati.')
+  report('Generazione in corso con NVIDIA…')
+  return study('generate', { text, subject, focus, kind, count }, config)
+}
+
+export function downloadOriginal(material) {
+  const url = URL.createObjectURL(material.source)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = material.name
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}

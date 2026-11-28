@@ -4,10 +4,11 @@ async function requestStudy(action, payload, config) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ...payload, config }),
     signal: AbortSignal.timeout(52000)
-  }).catch(() => { throw new Error('Connessione al server interrotta. Riprova.') })
+  }).catch(() => { throw Object.assign(new Error('Connessione al server interrotta. Riprova.'), { code: 'NETWORK_ERROR' }) })
   const data = await response.json().catch(() => null)
   if (!response.ok || !data) {
     const failure = new Error(data?.error || 'Il servizio IA non è disponibile. Controlla il deploy e riprova.')
+    failure.status = response.status
     failure.code = data?.code
     throw failure
   }

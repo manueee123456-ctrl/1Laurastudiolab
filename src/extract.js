@@ -1,3 +1,4 @@
+import { suggestSubject } from './subject-hints.js'
 import { classifyText, study } from './study-client.js'
 
 const maxFile = 30 * 1024 * 1024
@@ -180,6 +181,18 @@ export async function importMaterial(file, config, report) {
   if (!text) throw new Error('Nessun testo riconosciuto. Prova con una foto più nitida.')
   if (text.length > maxText) throw new Error('Il testo estratto supera 500.000 caratteri. Dividi il documento.')
   report('Rilevamento della materia con NVIDIA…')
-  const classified = await study('classify', { name: file.name.slice(0, 300), text: classifyText(text) }, config, report)
-  return { ...classified, id: crypto.randomUUID(), name: file.name, source: file, text, warning: result.warning, date: Date.now(), ext }
+  const material = { name: file.name, source: file, text, warning: result.warning, date: Date.now(), ext }
+  try {
+    const classified = await study('classify', { name: file.name.slice(0, 300), text: classifyText(text) }, config, report)
+    return { ...material, ...classified }
+  } catch (failure) {
+    // L’originale e il testo già letto bastano per archiviare il file nella materia scelta.
+    if (!['CLASSIFY_LENGTH', 'MODEL_UNAVAILABLE', 'NETWORK_ERROR'].includes(failure.code) &&
+        !(failure.status >= 500 || failure.status === 429)) throw failure
+    const subject = suggestSubject(file.name, classifyText(text))
+    const heading = text.split('\n').map(line => line.trim()).find(line => line.length >= 4 && line.length <= 95 && !/^Pagina \d+$/i.test(line))
+    const title = (heading || file.name.replace(/\.[^.]+$/, '').trim() || 'Materiale di studio').slice(0, 100)
+    return { ...material, subject, title, topics: [title], review: Boolean(subject),
+      reason: subject ? 'Materia suggerita dalle parole del documento. Verifica la cartella.' : '' }
+  }
 }

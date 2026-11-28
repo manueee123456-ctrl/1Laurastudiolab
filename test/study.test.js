@@ -114,11 +114,38 @@ test('il client completa la classificazione con GLM se NVIDIA rifiuta Mistral', 
       models.push(payload.model)
       if (payload.model === defaults.textModel) return new Response(null, { status: 422 })
       assert.equal(payload.model, 'z-ai/glm-5.3-flash')
-      assert.equal(payload.reasoning_effort, undefined)
+      assert.equal(payload.reasoning_effort, 'low')
       return provider(JSON.stringify(sample))
     })
     return Response.json(result, { status })
   })
   assert.deepEqual(await study('classify', { name: classify.name, text: classify.text }, config), sample)
   assert.deepEqual(models, [defaults.textModel, 'z-ai/glm-5.3-flash'])
+})
+
+test('la materia può essere suggerita localmente, ma un pareggio o il solo IRC richiedono una scelta', async () => {
+  const { suggestSubject } = await import('../src/subject-hints.js')
+  assert.equal(suggestSubject('foto.png', 'La poetica di Manzoni.'), 'italiano')
+  assert.equal(suggestSubject('IRC.png', 'IRC del venerdì'), null)
+  assert.equal(suggestSubject('IRC.png', 'Bibbia e Vangelo'), 'religione')
+  assert.equal(suggestSubject('IRC.png', 'Router e subnet'), 'informatica')
+  assert.equal(suggestSubject('Lezione', 'Bibbia, Vangelo, router e subnet'), null)
+})
+
+test('con classificazione 502 e 504 conserva originale e testo per la scelta manuale', async t => {
+  const { importMaterial } = await import('../src/extract.js')
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    const { action, retryLength } = JSON.parse(options.body)
+    calls.push([action, Boolean(retryLength)])
+    return retryLength ? new Response('Gateway Timeout', { status: 504 }) :
+      Response.json({ code: 'MODEL_UNAVAILABLE', error: 'Servizio occupato' }, { status: 502 })
+  })
+  const text = 'Una lezione del venerdì'
+  const file = new File([text], 'pagina.txt')
+  const draft = await importMaterial(file, config, () => {})
+  assert.equal(draft.source, file)
+  assert.equal(draft.text, text)
+  assert.equal(draft.subject, null)
+  assert.deepEqual(calls, [['classify', false], ['classify', true]])
 })

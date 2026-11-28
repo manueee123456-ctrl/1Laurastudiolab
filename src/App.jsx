@@ -81,13 +81,19 @@ function Upload({ onFiles, busy, inputRef }) {
   </div>
 }
 
-function JobQueue({ jobs, active, onRetry, onDismiss }) {
+function JobQueue({ jobs, active, onRetry, onChoose, onDismiss }) {
   if (!jobs.length) return null
   return <section className="job-queue panel" aria-label="Stato importazione">
-    <div className="section-row"><h2>Importazione</h2>{!active && <button className="icon-button" onClick={onDismiss} aria-label="Chiudi il riepilogo"><X size={18}/></button>}</div>
+    <div className="section-row"><h2>Importazione</h2>{!active && jobs.some(job => job.status !== 'choose') && <button className="icon-button" onClick={onDismiss} aria-label="Chiudi il riepilogo"><X size={18}/></button>}</div>
     <ul aria-live="polite">{jobs.map(job => <li key={job.id} className={'job-row ' + job.status}>
       {job.status === 'running' ? <LoaderCircle className="spin" size={17}/> : job.status === 'done' ? <Check size={17}/> : job.status === 'error' ? <CircleAlert size={17}/> : <FileText size={17}/>}
-      <div><strong>{job.file.name}</strong><p>{job.message}</p></div>
+      <div><strong>{job.file.name}</strong><p>{job.message}</p>
+        {job.status === 'choose' && <label className="field job-subject">Materia per {job.file.name}
+          <select value="" disabled={active} onChange={event => onChoose(job, event.target.value)}>
+            <option value="" disabled>Scegli la materia per salvare</option>
+            {subjects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>}</div>
       {job.status === 'error' && <button className="button small" disabled={active} onClick={() => onRetry(job)}>Riprova</button>}
     </li>)}</ul>
   </section>
@@ -366,18 +372,23 @@ export default function App() {
     setStatus('')
     const updateJob = (id, update) => setJobs(items => items.map(item => item.id === id ? { ...item, ...update } : item))
     if (retry) updateJob(newJobs[0].id, { status: 'queued', message: 'In coda' })
-    else setJobs(newJobs)
+    else setJobs(items => [...items.filter(item => item.status !== 'done'), ...newJobs])
     try {
       const { importMaterial } = await import('./extract.js')
       for (const job of newJobs) {
         const report = message => updateJob(job.id, { status: 'running', message })
         try {
-          const material = { ...await importMaterial(job.file, { accessCode }, report), id: job.id }
-          report('Materia rilevata: ' + subjectById[material.subject].name + ' · Salvataggio…')
+          const material = job.draft || { ...await importMaterial(job.file, { accessCode }, report), id: job.id }
+          if (!material.subject) {
+            updateJob(job.id, { status: 'choose', draft: material, message: 'Testo estratto. La classificazione automatica non è disponibile. Scegli la materia per salvare il file.' })
+            continue
+          }
+          updateJob(job.id, { draft: material })
+          report('Salvataggio in ' + subjectById[material.subject].name + '…')
           await addCloudMaterial(accessCode, material, report)
           const { source, ...saved } = material
           setMaterials(previous => sortMaterials([...previous.filter(file => file.id !== saved.id), { ...saved, size: source.size }]))
-          updateJob(job.id, { status: 'done', message: 'Salvataggio completato · ' + subjectById[material.subject].name + (material.review ? ' · Da confermare' : '') })
+          updateJob(job.id, { status: 'done', draft: undefined, message: 'Salvataggio completato · ' + subjectById[material.subject].name + (material.review ? ' · Da confermare' : '') })
         } catch (failure) {
           updateJob(job.id, { status: 'error', message: failure.message || 'Impossibile leggere il file.' })
         }
@@ -459,7 +470,8 @@ export default function App() {
         <Upload busy={working} inputRef={inputRef} onFiles={files => processFiles(files.map(file => ({
           file, id: crypto.randomUUID(), status: 'queued', message: 'In coda'
         })))}/>
-        <JobQueue jobs={jobs} active={working} onRetry={job => processFiles([job], true)} onDismiss={() => setJobs([])}/>
+        <JobQueue jobs={jobs} active={working} onRetry={job => processFiles([job], true)} onChoose={(job, subject) => processFiles([{ ...job, draft: { ...job.draft, subject } }], true)}
+          onDismiss={() => setJobs(items => items.filter(item => item.status === 'choose'))}/>
         <MaterialList files={shown} subject={subject} selection={selection} onSelect={selectFiles} openFile={setDetail} blocked={working}/>
         {subject && shown.length > 0 && <GeneratorPanel key={current} files={shown} selection={selection} scope={scope}
           setScope={value => { setScope(value); setFocus([]) }} focus={focus} setFocus={setFocus} count={count} setCount={setCount}

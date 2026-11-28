@@ -323,3 +323,5 @@ dialog::backdrop { background: #18102880; }
 .slide-frame ul { margin-bottom: 12px; }
 .result-actions { flex-wrap: wrap; justify-content: end; }
 @media (max-width: 510px) { .result-header { align-items: flex-start; flex-wrap: wrap; } }
+
+.job-row .job-subject { margin-top: 8px; max-width: 24rem; }

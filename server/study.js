@@ -59,6 +59,7 @@ async function completion(messages, configuration, data, fetcher, timeout) {
   const maxTokens = { ocr: retryLength ? 16384 : 8192, classify: retryLength ? 4096 : 1536, digest: 1000, generate: 7600 }
   const payload = { model, messages, stream: false, temperature: 0.15, max_tokens: maxTokens[action] }
   if (model === 'mistralai/mistral-large-4-1t-a52b') payload.reasoning_effort = 'none'
+  if (model === 'z-ai/glm-5.3-flash' && action === 'classify') payload.reasoning_effort = 'low'
   if (model === 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning') payload.reasoning_budget = 256
   const signal = AbortSignal.timeout(timeout)
   let response
@@ -110,7 +111,7 @@ export async function runStudy(body, env = process.env, fetcher = fetch) {
   const data = request.data
   try {
     const chosen = selectedConfig(data, env)
-    const timeout = env.NETLIFY ? 25000 : 45000
+    const timeout = data.action === 'classify' ? 18000 : env.NETLIFY ? 25000 : 45000
     if (data.action === 'ocr' && !data.retryLength) {
       return [200, { text: await parsePage(data.image, chosen, fetcher, timeout) }]
     }

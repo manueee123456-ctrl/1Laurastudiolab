@@ -70,14 +70,14 @@ function makeQuiz(groups, count) {
     }
     if (questions.length === count) break
   }
-  if (questions.length < count) throw new Error('NVIDIA non è disponibile. I passaggi selezionati permettono di costruire ' + questions.length + ' domande locali su ' + count + '. Aggiungi altro testo o scegli meno domande.')
+  if (questions.length < count) throw new Error('Il servizio IA non è disponibile. I passaggi selezionati permettono di costruire ' + questions.length + ' domande locali su ' + count + '. Aggiungi altro testo o scegli meno domande.')
   return questions
 }
 
 export function localStudy({ materials, focus, kind, count }) {
   const groups = excerpts(materials, focus)
   const title = shorten(focus.join(', ') || (groups.length === 1 ? groups[0].title : 'Ripasso dei materiali selezionati'), 100)
-  const localNotice = 'NVIDIA non disponibile. Questa versione è stata preparata sul dispositivo usando estratti dei file selezionati.'
+  const localNotice = 'Il servizio IA non disponibile. Questa versione è stata preparata sul dispositivo usando estratti dei file selezionati.'
   if (kind === 'quiz') return { title, localNotice, questions: makeQuiz(groups, count) }
   if (kind === 'summary') {
     const sections = groups.map(group => ({ title: shorten(group.title, 95), subsections: [],

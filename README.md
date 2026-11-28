@@ -11,13 +11,15 @@ In **Settings → Environment Variables**, imposta queste variabili per **Produc
 | Variabile | Valore |
 | --- | --- |
 | `CLASS_ACCESS_CODE` | Codice privato lungo e casuale da condividere con la classe. |
-| `NVIDIA_API_KEY` | Una sola chiave NVIDIA usata dal server per tutte le richieste. |
+| `NVIDIA_API_KEY` | Chiave NVIDIA per le foto e come riserva per il testo. |
+| `CLOUDFLARE_ACCOUNT_ID` | Account ID da Workers AI, se usi Cloudflare per il testo. |
+| `CLOUDFLARE_API_TOKEN` | Token Workers AI dello stesso account. |
 | `TURSO_DATABASE_URL` | URL del database Turso, già indicato in `.env.example`. |
 | `TURSO_AUTH_TOKEN` | Token Turso con permessi di scrittura. |
 
-Nemotron 3.5 Parse estrae il testo dalle pagine via multipart. Nemotron Nano Omni gestisce il secondo tentativo di lettura. Mistral Large 4 prepara i contenuti e GLM 5.3 Flash subentra se il primo modello rifiuta una richiesta o restituisce un formato inutilizzabile. Le tabelle vengono create automaticamente al primo accesso con il codice corretto. La libreria condivisa usa uno spazio separato dalle librerie personali della versione precedente. I vecchi materiali personali non vengono pubblicati automaticamente. Puoi ricaricare nella libreria condivisa gli originali che desideri mettere a disposizione della classe.
+Nemotron 3.5 Parse estrae il testo dalle pagine via multipart. Nemotron Nano Omni gestisce il secondo tentativo di lettura. Se entrambe le variabili Cloudflare sono configurate, Qwen 3.8 27B classifica il testo e prepara i contenuti. Se la richiesta fallisce, si passa a GLM 5.3 Flash su NVIDIA e poi al recupero sul dispositivo. Senza Cloudflare, Mistral Large 4 resta il modello principale per il testo. Le tabelle vengono create automaticamente al primo accesso con il codice corretto. La libreria condivisa usa uno spazio separato dalle librerie personali della versione precedente. I vecchi materiali personali non vengono pubblicati automaticamente. Puoi ricaricare nella libreria condivisa gli originali che desideri mettere a disposizione della classe.
 
-Condividi ai compagni il link del sito e il codice classe. Conserva le credenziali NVIDIA e Turso solo nelle variabili d’ambiente. Su Netlify è possibile usare le funzioni dichiarate in `netlify.toml` e configurare le variabili con lo scope Functions.
+Condividi ai compagni il link del sito e il codice classe. Conserva le credenziali NVIDIA, Cloudflare e Turso solo nelle variabili d’ambiente. Su Netlify è possibile usare le funzioni dichiarate in `netlify.toml` e configurare le variabili con lo scope Functions.
 
 ## Uso
 
@@ -26,7 +28,7 @@ Condividi ai compagni il link del sito e il codice classe. Conserva le credenzia
 - Nella materia, seleziona materiali e argomenti. Il documento è impaginato come una pagina e si scarica in PDF o Word `.docx`. Le presentazioni si vedono come slide 16:9 e si scaricano in PowerPoint `.pptx`. I quiz si svolgono nel browser.
 - Se i servizi NVIDIA non rispondono, StudioLab può leggere le immagini sul dispositivo in italiano e inglese. Controlla la trascrizione, specialmente per la scrittura a mano.
 - Per la generazione, il recupero locale usa estratti dei materiali selezionati. I quiz locali chiedono di completare frasi delle fonti. Un avviso indica quando è stata usata questa modalità.
-- Il testo necessario all’elaborazione, e le foto per l’OCR, vengono inviati a NVIDIA.
+- Il testo viene inviato al servizio IA configurato su Vercel. Le foto inviate all’OCR remoto vengono elaborate da NVIDIA.
 
 ## Avvio locale
 

@@ -28,7 +28,7 @@ export async function study(action, payload, config, report) {
     const retryClassify = action === 'classify' && failure.code === 'CLASSIFY_LENGTH'
     const gatewayFailure = !failure.code && [502, 503, 504].includes(failure.status)
     if (!retryOcr && !retryClassify && failure.code !== 'MODEL_UNAVAILABLE' && !gatewayFailure) throw failure
-    report?.(action === 'ocr' ? 'Nuova lettura della pagina con Nemotron Nano Omni…' : 'Secondo tentativo con GLM 5.3 Flash…')
+    report?.(action === 'ocr' ? 'Nuova lettura della pagina con Nemotron Nano Omni…' : 'Nuovo tentativo con un altro modello…')
     return requestStudy(action, { ...payload, retryLength: true }, config)
   }
 }
@@ -96,7 +96,7 @@ async function generateRemote({ materials, subject, focus, kind, count, config, 
     }
   }
   if (!text.trim()) throw new Error('Nessun contenuto pertinente agli argomenti selezionati.')
-  report('Generazione in corso con NVIDIA…')
+  report('Generazione in corso…')
   return study('generate', { text, subject, focus, kind, count }, config, report)
 }
 

@@ -11,19 +11,28 @@ class StudyError extends Error {
 }
 
 function selectedConfig(data, env) {
+  const account = env.CLOUDFLARE_ACCOUNT_ID?.trim()
+  const token = env.CLOUDFLARE_API_TOKEN?.trim()
+  if (data.action !== 'ocr' && !data.retryLength && token && /^[a-f0-9]{32}$/i.test(account || '')) {
+    return {
+      key: token, model: '@cf/qwen/qwen3.8-27b', provider: 'Cloudflare',
+      url: 'https://api.cloudflare.com/client/v4/accounts/' + account + '/ai/v1/chat/completions'
+    }
+  }
   const key = env.NVIDIA_API_KEY?.trim()
   if (!key) throw new StudyError(503, 'Il gestore deve impostare la chiave NVIDIA del sito.')
   const vision = data.action === 'ocr'
   const model = vision
     ? (data.retryLength ? 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning' : defaults.visionModel)
     : (data.retryLength ? 'z-ai/glm-5.3-flash' : defaults.textModel)
-  return { key, model }
+  return { key, model, provider: 'NVIDIA', url: endpoint }
 }
 
-function providerError(status, model) {
+function providerError(status, model, provider = 'NVIDIA') {
+  if (provider === 'Cloudflare' && status === 429) return new StudyError(429, 'Quota Cloudflare raggiunta.', 'MODEL_UNAVAILABLE')
   if (status === 429) return new StudyError(429, 'Quota NVIDIA raggiunta. Riprova tra poco.')
-  if (status === 401) return new StudyError(502, 'NVIDIA non ha accettato la chiave del server (401).')
-  return new StudyError(502, 'NVIDIA ha risposto con HTTP ' + status + ' per ' + model + '.', 'MODEL_UNAVAILABLE')
+  if (status === 401) return new StudyError(502, provider + ' non ha accettato la chiave del server (401).', provider === 'Cloudflare' ? 'MODEL_UNAVAILABLE' : undefined)
+  return new StudyError(502, provider + ' ha risposto con HTTP ' + status + ' per ' + model + '.', 'MODEL_UNAVAILABLE')
 }
 
 async function parsePage(image, { key, model }, fetcher, timeout) {
@@ -54,30 +63,34 @@ async function parsePage(image, { key, model }, fetcher, timeout) {
 }
 
 async function completion(messages, configuration, data, fetcher, timeout) {
-  const { key, model } = configuration
+  const { key, model, provider, url } = configuration
   const { action, retryLength } = data
   const maxTokens = { ocr: retryLength ? 16384 : 8192, classify: retryLength ? 4096 : 1536, digest: 1000, generate: 7600 }
   const payload = { model, messages, stream: false, temperature: 0.15, max_tokens: maxTokens[action] }
+  if (provider === 'Cloudflare') {
+    payload.reasoning_effort = 'low'
+    if (action === 'classify' || action === 'generate') payload.response_format = { type: 'json_object' }
+  }
   if (model === 'mistralai/mistral-large-4-1t-a52b') payload.reasoning_effort = 'none'
   if (model === 'z-ai/glm-5.3-flash') payload.reasoning_effort = 'low'
   if (model === 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning') payload.reasoning_budget = 256
   const signal = AbortSignal.timeout(timeout)
   let response
   try {
-    response = await fetcher(endpoint, {
+    response = await fetcher(url, {
       method: 'POST', signal, redirect: 'error',
       headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(payload)
     })
   } catch {
-    throw new StudyError(504, 'NVIDIA non ha risposto in tempo o non è raggiungibile. Riprova.', 'MODEL_UNAVAILABLE')
+    throw new StudyError(504, provider + ' non ha risposto in tempo o non è raggiungibile.', 'MODEL_UNAVAILABLE')
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
-    throw providerError(response.status, model)
+    throw providerError(response.status, model, provider)
   }
   let result
-  try { result = await response.json() } catch { throw new StudyError(502, 'Risposta NVIDIA illeggibile.', 'MODEL_UNAVAILABLE') }
+  try { result = await response.json() } catch { throw new StudyError(502, 'Risposta ' + provider + ' illeggibile.', 'MODEL_UNAVAILABLE') }
   const choice = result.choices?.[0]
   if (choice?.finish_reason === 'length') {
     if (action === 'ocr') throw new StudyError(422, 'Trascrizione incompleta. Dividi l’immagine in due parti e riprova.', 'OCR_LENGTH')

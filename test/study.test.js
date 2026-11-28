@@ -149,3 +149,33 @@ test('con classificazione 502 e 504 conserva originale e testo per la scelta man
   assert.equal(draft.subject, null)
   assert.deepEqual(calls, [['classify', false], ['classify', true]])
 })
+
+test('Cloudflare riceve solo il testo e in caso di quota passa a NVIDIA', async t => {
+  const { study } = await import('../src/study-client.js')
+  const account = '0123456789abcdef0123456789abcdef'
+  const configured = { ...env, CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: 'token-di-prova' }
+  const providers = []
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    const [status, result] = await runStudy(JSON.parse(options.body), configured, async (url, request) => {
+      const payload = JSON.parse(request.body)
+      providers.push(payload.model)
+      if (payload.model === '@cf/qwen/qwen3.8-27b') {
+        assert.equal(url, 'https://api.cloudflare.com/client/v4/accounts/' + account + '/ai/v1/chat/completions')
+        assert.equal(request.headers.Authorization, 'Bearer token-di-prova')
+        assert.deepEqual(payload.response_format, { type: 'json_object' })
+        return new Response(null, { status: 429 })
+      }
+      assert.equal(request.headers.Authorization, 'Bearer test-server-key')
+      return provider(JSON.stringify(sample))
+    })
+    return Response.json(result, { status })
+  })
+  assert.deepEqual(await study('classify', { name: classify.name, text: classify.text }, config), sample)
+  assert.deepEqual(providers, ['@cf/qwen/qwen3.8-27b', 'z-ai/glm-5.3-flash'])
+  const [status] = await runStudy({ action: 'ocr', image: 'data:image/jpeg;base64,AAAA', config }, configured, async (url, request) => {
+    assert.equal(new URL(url).host, 'ai.api.nvidia.com')
+    assert.equal(request.headers.Authorization, 'Bearer test-server-key')
+    return Response.json({ content: 'Testo di prova', finish_reason: 'stop' })
+  })
+  assert.equal(status, 200)
+})

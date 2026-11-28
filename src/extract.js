@@ -49,6 +49,7 @@ async function extractPdf(file, ocr, report) {
     cMapUrl: '/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdfjs/standard_fonts/',
     wasmUrl: '/pdfjs/wasm/'
   })
+  let reader
   try {
     const pdf = await task.promise
     if (pdf.numPages > maxPages) throw new Error('Il PDF ha più di 100 pagine. Dividilo in più file.')
@@ -68,7 +69,7 @@ async function extractPdf(file, ocr, report) {
           pdfjs.OPS.paintImageXObjectRepeat, pdfjs.OPS.paintInlineImageXObjectGroup, pdfjs.OPS.paintImageMaskXObject
         ].includes(op))
         if (glyphs === 0 || hasImages) {
-          report('Nemotron Parse · pagina ' + index + '/' + pdf.numPages)
+          report('Lettura scansione · pagina ' + index + '/' + pdf.numPages)
           const { width, height } = page.getViewport({ scale: 1 })
           const viewport = page.getViewport({ scale: Math.min(3, 2000 / Math.max(width, height)) })
           const canvas = document.createElement('canvas')
@@ -76,7 +77,13 @@ async function extractPdf(file, ocr, report) {
           canvas.height = Math.ceil(viewport.height)
           await page.render({ canvas, viewport }).promise
           try {
-            const transcription = await ocr(imageAsJpeg(canvas))
+            const image = imageAsJpeg(canvas)
+            if (!reader) {
+              const { createPageReader } = await import('./local-ocr.js')
+              reader = createPageReader(() => {})
+            }
+            const localText = await reader.read(image).catch(() => '')
+            const transcription = localText || await ocr(image)
             if (transcription) text = transcription
             else unread++
           } finally {
@@ -90,7 +97,7 @@ async function extractPdf(file, ocr, report) {
     }
     return { text: pages.join('\n\n'), warning: unread ? 'Pagine senza testo riconosciuto: ' + unread : '' }
   } finally {
-    await task.destroy()
+    await Promise.all([task.destroy(), reader?.close()])
   }
 }
 
@@ -194,7 +201,7 @@ export async function importMaterial(file, config, report) {
   const text = result.text.trim()
   if (!text) throw new Error('Nessun testo riconosciuto. Prova con una foto più nitida.')
   if (text.length > maxText) throw new Error('Il testo estratto supera 500.000 caratteri. Dividi il documento.')
-  report('Rilevamento della materia con NVIDIA…')
+  report('Rilevamento della materia…')
   const material = { name: file.name, source: file, text, warning: result.warning, date: Date.now(), ext }
   try {
     const classified = await study('classify', { name: file.name.slice(0, 300), text: classifyText(text) }, config, report)
